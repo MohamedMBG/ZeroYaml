@@ -3,7 +3,9 @@ package io.zeroyaml.controlplane.execution;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -11,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import io.zeroyaml.controlplane.domain.job.RepositoryReference;
 import io.zeroyaml.controlplane.domain.pipeline.Pipeline;
 import io.zeroyaml.controlplane.domain.pipeline.PipelineJobTranslator;
 import io.zeroyaml.controlplane.domain.pipeline.PipelineStep;
@@ -51,6 +54,8 @@ public class PipelineJobCreationService {
 
 	private static final Logger log = LoggerFactory.getLogger(PipelineJobCreationService.class);
 	private static final Pattern EDGE_WHITESPACE = Pattern.compile("(?U)\\A\\s++|(?<!\\s)\\s++\\z");
+	private static final Set<String> SOURCE_SCHEMES = Set.of("https", "http", "file");
+	private static final Pattern SOURCE_REVISION = Pattern.compile("[0-9A-Za-z][0-9A-Za-z._/-]{0,254}");
 
 	private final JobStore jobs;
 	private final JobLifecycleEventPublisher events;
@@ -74,17 +79,18 @@ public class PipelineJobCreationService {
 	}
 
 	/**
-	 * Validates every step for execution before recording Jobs, skipping Jobs
+	 * Validates the source and every step before recording Jobs, skipping Jobs
 	 * that are already recorded.
 	 *
 	 * @param pipeline pipeline with a validated dependency graph
 	 * @return a reference to the recorded Job of every step, in pipeline order, and how many were
 	 *         new; callers read the Jobs through {@link JobStore#find} and change them only through
 	 *         {@link JobStore#update}
-	 * @throws IllegalArgumentException if a step cannot be represented as Runner execution arguments
+	 * @throws InvalidExecutionPlanException if the source or a step is unsupported by the Runner
 	 */
 	public PipelineJobCreation createJobs(Pipeline pipeline) {
 		Objects.requireNonNull(pipeline, "pipeline must not be null");
+		validateSource(pipeline.source());
 		pipeline.steps().forEach(PipelineJobCreationService::validateExecution);
 
 		var planned = translator.translate(pipeline, clock.instant());
@@ -105,13 +111,25 @@ public class PipelineJobCreationService {
 		return creation;
 	}
 
+	private static void validateSource(RepositoryReference source) {
+		// Keep these static checks aligned with resolveSource in the Runner sandbox.
+		if (!SOURCE_SCHEMES.contains(source.location().getScheme().toLowerCase(Locale.ROOT))) {
+			throw new InvalidExecutionPlanException("source.location scheme must be https, http, or file");
+		}
+		var revision = EDGE_WHITESPACE.matcher(source.revision()).replaceAll("");
+		if (!SOURCE_REVISION.matcher(revision).matches()) {
+			throw new InvalidExecutionPlanException(
+					"source.revision must be a commit SHA or plain reference of at most 255 characters starting with a letter or digit");
+		}
+	}
+
 	private static void validateExecution(PipelineStep step) {
 		var execution = step.execution();
 		var command = execution.command();
 		for (int index = 0; index < command.size(); index++) {
 			var argument = command.get(index);
 			if (argument.indexOf('\0') >= 0 || EDGE_WHITESPACE.matcher(argument).matches()) {
-				throw new IllegalArgumentException(
+				throw new InvalidExecutionPlanException(
 						"step " + step.name() + " execution.command[" + index + "] must be nonblank and contain no NUL");
 			}
 		}
@@ -120,10 +138,10 @@ public class PipelineJobCreationService {
 		var directory = EDGE_WHITESPACE.matcher(execution.workingDirectory()).replaceAll("").replace('\\', '/');
 		var field = "step " + step.name() + " execution.workingDirectory";
 		if (directory.isEmpty() || directory.indexOf('\0') >= 0) {
-			throw new IllegalArgumentException(field + " must be nonblank and contain no NUL");
+			throw new InvalidExecutionPlanException(field + " must be nonblank and contain no NUL");
 		}
 		if (directory.startsWith("/") || directory.contains(":") || Arrays.asList(directory.split("/")).contains("..")) {
-			throw new IllegalArgumentException(field + " must be repository-relative with no colon or '..' path segment");
+			throw new InvalidExecutionPlanException(field + " must be repository-relative with no colon or '..' path segment");
 		}
 	}
 

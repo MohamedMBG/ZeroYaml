@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -211,6 +212,34 @@ class PipelineOrchestratorTest {
 		retrying.retryQueued();
 		assertEquals(2, source.reads.get());
 		assertEquals(1, runner.dispatched.size());
+	}
+
+	@Test
+	void rejectedPlanDoesNotDispatchOrInterruptTheRetryScan() {
+		connect(true);
+		var rejectedLocation = URI.create("ssh://example.test/acme/app.git");
+		var rejectedSource = new RepositoryReference(rejectedLocation, REVISION.value());
+		var retrySource = mock(RepositorySource.class);
+		when(retrySource.location(REPOSITORY)).thenReturn(rejectedLocation, LOCATION, rejectedLocation, LOCATION);
+		when(retrySource.rootSnapshot(REPOSITORY, REVISION))
+				.thenThrow(new RepositoryRateLimitedException("rate limited", Duration.ofMinutes(1)))
+				.thenThrow(new RepositoryRateLimitedException("rate limited", Duration.ofMinutes(1)))
+				.thenReturn(new RepositorySnapshot(Set.of("pom.xml")));
+		var retryClock = mock(Clock.class);
+		when(retryClock.instant()).thenReturn(NOW);
+		var progression = spy(new PipelineProgression(jobs, selector, runner, clock));
+		var retrying = new PipelineOrchestrator(identity -> Optional.ofNullable(connections.get(identity)), retrySource,
+				ExecutionTestSupport.jobCreation(jobs, clock), progression, worker, retryClock);
+		retrying.handle(push("delivery-invalid"));
+		retrying.handle(push("delivery-valid"));
+		assertTrue(runner.dispatched.isEmpty());
+
+		when(retryClock.instant()).thenReturn(NOW.plusSeconds(60));
+		retrying.retryQueued();
+
+		assertTrue(jobs.findBySource(rejectedSource).isEmpty());
+		assertEquals(List.of(SOURCE), runner.dispatched.stream().map(Job::repository).toList());
+		verify(progression).retryQueued();
 	}
 
 	@Test

@@ -37,12 +37,13 @@ public record PipelineStep(String name, ExecutionDefinition execution, List<Stri
 		requireValidName(name);
 		Objects.requireNonNull(execution, "step " + name + " execution must not be null");
 		Objects.requireNonNull(dependsOn, "step " + name + " dependsOn must not be null");
-		dependsOn = dependsOn.stream().map(dependency ->
-				Objects.requireNonNull(dependency, "step " + name + " dependsOn must not contain null names")).toList();
+		dependsOn = dependsOn.stream().toList();
 		var seen = new HashSet<String>();
-		for (var dependency : dependsOn) {
+		for (int index = 0; index < dependsOn.size(); index++) {
+			var field = "step " + name + " dependsOn[" + index + "]";
+			var dependency = Objects.requireNonNull(dependsOn.get(index), field + " must not be null");
 			if (!isValidName(dependency)) {
-				throw new IllegalArgumentException("step " + name + " dependsOn must contain valid step names");
+				throw new IllegalArgumentException(field + " must be a valid step name");
 			}
 			if (dependency.equals(name)) {
 				throw new IllegalArgumentException("step " + name + " dependsOn creates a cycle by naming itself");

@@ -44,7 +44,7 @@ public record Pipeline(PipelineId id, RepositoryReference source, List<PipelineS
 		Objects.requireNonNull(id, "id must not be null");
 		Objects.requireNonNull(source, "source must not be null");
 		Objects.requireNonNull(steps, "steps must not be null");
-		steps = steps.stream().map(step -> Objects.requireNonNull(step, "steps must not contain null steps")).toList();
+		steps = steps.stream().toList();
 		if (steps.isEmpty()) {
 			throw new IllegalArgumentException("steps must contain at least one step");
 		}
@@ -56,7 +56,8 @@ public record Pipeline(PipelineId id, RepositoryReference source, List<PipelineS
 
 	private static void validateDependencies(List<PipelineStep> steps) {
 		var byName = new HashMap<String, PipelineStep>();
-		for (var step : steps) {
+		for (int index = 0; index < steps.size(); index++) {
+			var step = Objects.requireNonNull(steps.get(index), "steps[" + index + "] must not be null");
 			if (byName.putIfAbsent(step.name(), step) != null) {
 				throw new IllegalArgumentException("step names must be unique: " + step.name());
 			}

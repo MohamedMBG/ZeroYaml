@@ -73,9 +73,12 @@ class PipelineStepTest {
 		assertEquals("step test dependsOn creates a cycle by naming itself", self.getMessage());
 		assertThrows(IllegalArgumentException.class,
 				() -> new PipelineStep("test", EXECUTION, List.of("build", "build")));
-		assertThrows(IllegalArgumentException.class, () -> new PipelineStep("test", EXECUTION, List.of("Build")));
+		var malformed = assertThrows(IllegalArgumentException.class,
+				() -> new PipelineStep("test", EXECUTION, List.of("build", "Lint")));
+		assertEquals("step test dependsOn[1] must be a valid step name", malformed.getMessage());
 		assertThrows(NullPointerException.class, () -> new PipelineStep("test", EXECUTION, null));
-		assertThrows(NullPointerException.class,
+		var missing = assertThrows(NullPointerException.class,
 				() -> new PipelineStep("test", EXECUTION, Arrays.asList("build", null)));
+		assertEquals("step test dependsOn[1] must not be null", missing.getMessage());
 	}
 }

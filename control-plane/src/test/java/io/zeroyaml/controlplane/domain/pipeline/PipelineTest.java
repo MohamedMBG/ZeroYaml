@@ -70,7 +70,7 @@ class PipelineTest {
 
 		var failure = assertThrows(NullPointerException.class, () -> new Pipeline(PipelineId.newId(), SOURCE, steps));
 
-		assertEquals("steps must not contain null steps", failure.getMessage());
+		assertEquals("steps[1] must not be null", failure.getMessage());
 	}
 
 	@Test

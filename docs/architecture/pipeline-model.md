@@ -52,8 +52,8 @@ with `IllegalArgumentException` and missing required objects with
   case-folded, so `unit-test` and `unit_test` are different steps.
 - A step's command and working directory follow the Job model's
   `ExecutionDefinition` rules. Before recording any Jobs, the Control Plane
-  also validates every step against the Runner's command and workspace
-  requirements. See [Pipeline Job creation](./pipeline-job-creation.md#validation-before-recording).
+  also validates the source and every step against Runner requirements.
+  See [Pipeline Job creation](./pipeline-job-creation.md#validation-before-recording).
 - A dependency follows the step name format, is listed at most once, does not
   name its own step, and names an earlier step of the pipeline. A dependency on
   an unknown step, a cycle, and a dependency on a later step each produce a

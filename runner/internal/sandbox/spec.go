@@ -146,6 +146,7 @@ func NewSpec(job *runnerv1.JobSpecification, settings Settings) (Spec, error) {
 
 // containerWorkingDirectory resolves a repository-relative directory to its
 // absolute path inside the Job container.
+// Keep the path rules aligned with PipelineJobCreationService.validateExecution.
 func containerWorkingDirectory(workingDirectory string) (string, error) {
 	normalized := strings.ReplaceAll(strings.TrimSpace(workingDirectory), `\`, "/")
 	if normalized == "" {

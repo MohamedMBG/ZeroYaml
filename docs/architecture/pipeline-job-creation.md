@@ -33,7 +33,7 @@ pipelines.
 - **Order** is the order of `Pipeline.steps()`, never sorted or reordered. It
   does not depend on timestamps, which are equal within one call.
 - **Validity** comes from the model's graph and field checks and the
-  application's execution checks before translation.
+  application's source and execution checks before translation.
 - **Identity** is deterministic and covers the Job definition, so an identity
   always means one definition. Step names are unique within a pipeline, so the
   identities in one pipeline are distinct. The same step name in another
@@ -43,16 +43,25 @@ pipelines.
 
 ## Validation before recording
 
-The Control Plane rejects an invalid dependency graph when it constructs the
-plan. `PipelineJobCreationService.createJobs` checks the execution of every
-step before translating the plan. Commands must have nonblank arguments
-without NUL characters. Working directories must be repository-relative, use
-no colon or NUL, and have no `..` path segment. Both slash styles are checked.
-Errors identify the step and field, including the index of a rejected argument.
+The model rejects invalid dependency graphs and reports malformed fields
+during construction. For example, `ExecutionDefinition` reports the index
+of a blank command argument and identifies a blank `workingDirectory`.
 
-A rejection records no Jobs and emits no acceptance events. The push worker
-logs the error and exits before Runner dispatch. Availability of the configured
-image, the executable, or the checked-out files is determined during execution.
+Before translation, `PipelineJobCreationService.createJobs` checks the
+source and every step. The source scheme must be `https`, `http`, or `file`.
+A trimmed revision must start with an ASCII letter or digit, contain only
+ASCII letters, digits, or `._/-`, and be at most 255 characters. Commands must
+have nonblank arguments without NUL characters. Working directories must be
+repository-relative, contain no colon or NUL, and have no `..` path segment.
+Both slash styles are checked. Source errors name the field, and errors in
+this step check name the step and field, including the index of a rejected
+argument.
+
+A rejection records no Jobs and emits no acceptance events. The worker logs
+the rejection with the delivery, repository identity, and revision, abandons
+that push before dispatch, and continues processing other pushes and queued
+Jobs. The Runner still checks settings such as the local source root and
+determines whether the image, executable, and checked-out files are available.
 
 ## Recording and idempotency (application)
 

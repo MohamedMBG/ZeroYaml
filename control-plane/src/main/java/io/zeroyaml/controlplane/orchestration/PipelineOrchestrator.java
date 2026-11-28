@@ -27,7 +27,9 @@ import io.zeroyaml.controlplane.domain.job.RepositoryReference;
 import io.zeroyaml.controlplane.domain.pipeline.inference.PipelineInference;
 import io.zeroyaml.controlplane.domain.pipeline.inference.PipelineInferrer;
 import io.zeroyaml.controlplane.domain.pipeline.inference.RepositorySnapshot;
+import io.zeroyaml.controlplane.execution.InvalidExecutionPlanException;
 import io.zeroyaml.controlplane.execution.JobCompletionListener;
+import io.zeroyaml.controlplane.execution.PipelineJobCreation;
 import io.zeroyaml.controlplane.execution.PipelineJobCreationService;
 
 /**
@@ -182,7 +184,15 @@ class PipelineOrchestrator implements RepositoryPushEventHandler, JobCompletionL
 		switch (inferrer.infer(reference, snapshot)) {
 			case PipelineInference.Inferred inferred -> {
 				var pipeline = inferred.pipeline();
-				var creation = jobCreation.createJobs(pipeline);
+				final PipelineJobCreation creation;
+				try {
+					creation = jobCreation.createJobs(pipeline);
+				}
+				catch (InvalidExecutionPlanException ex) {
+					log.warn("Rejected execution plan for push delivery {} of {} at {}: {}",
+							event.deliveryId(), repository.fullName(), event.commitSha().value(), ex.getMessage());
+					return;
+				}
 				log.info("Push delivery {} of {} at {} maps to pipeline {} with {} steps",
 						event.deliveryId(), repository.fullName(), event.commitSha().value(),
 						pipeline.id().value(), creation.jobs().size());

@@ -85,13 +85,48 @@ class PipelineJobCreationServiceTest {
 		assertEquals(execution, jobs.find(creation.jobs().getFirst().jobId()).orElseThrow().execution());
 	}
 
+	@Test
+	void rejectsUnsupportedSourceSchemeWithoutRecordingJobs() {
+		var source = new RepositoryReference(URI.create("ssh://example.test/acme/service.git"), SOURCE.revision());
+		var pipeline = new Pipeline(PIPELINE_ID, source, List.of(step("build", "make")));
+
+		var failure = assertThrows(InvalidExecutionPlanException.class, () -> service.createJobs(pipeline));
+
+		assertEquals("source.location scheme must be https, http, or file", failure.getMessage());
+		assertTrue(jobs.findByPipeline(PIPELINE_ID, source).isEmpty());
+		assertTrue(published.isEmpty());
+	}
+
+	@Test
+	void acceptsSupportedSourceSchemeAndRevisionAtLengthLimit() {
+		var source = new RepositoryReference(URI.create("HTTP://example.test/acme/service.git"),
+				"\u00a0refs/heads/" + "a".repeat(244) + "\u00a0");
+		var pipeline = new Pipeline(PIPELINE_ID, source, List.of(step("build", "make")));
+
+		assertEquals(1, service.createJobs(pipeline).createdCount());
+	}
+
+	@Test
+	void rejectsUnsupportedSourceRevisionsWithoutRecordingJobs() {
+		for (var revision : List.of("-invalid", "refs/heads/with space", "a".repeat(256))) {
+			var source = new RepositoryReference(SOURCE.location(), revision);
+			var pipeline = new Pipeline(PIPELINE_ID, source, List.of(step("build", "make")));
+
+			var failure = assertThrows(InvalidExecutionPlanException.class, () -> service.createJobs(pipeline));
+
+			assertTrue(failure.getMessage().startsWith("source.revision "));
+			assertTrue(jobs.findByPipeline(PIPELINE_ID, source).isEmpty());
+			assertTrue(published.isEmpty());
+		}
+	}
+
 	@ParameterizedTest
 	@ValueSource(strings = {"/etc", "C:\\work", "modules\\..\\service", "modules/name:part", "\u00a0/etc", "\u00a0", "dir\0name"})
 	void rejectsUnsupportedWorkingDirectoryBeforeRecordingAnyJob(String directory) {
 		var test = new PipelineStep("test", new ExecutionDefinition(List.of("make"), directory), List.of("build"));
 		var pipeline = pipeline(step("build", "make"), test);
 
-		var failure = assertThrows(IllegalArgumentException.class, () -> service.createJobs(pipeline));
+		var failure = assertThrows(InvalidExecutionPlanException.class, () -> service.createJobs(pipeline));
 
 		assertTrue(failure.getMessage().startsWith("step test execution.workingDirectory "));
 		assertTrue(jobs.findByPipeline(pipeline.id(), pipeline.source()).isEmpty());
@@ -104,7 +139,7 @@ class PipelineJobCreationServiceTest {
 		var test = step("test", "make", argument);
 		var pipeline = pipeline(step("build", "make"), test);
 
-		var failure = assertThrows(IllegalArgumentException.class, () -> service.createJobs(pipeline));
+		var failure = assertThrows(InvalidExecutionPlanException.class, () -> service.createJobs(pipeline));
 
 		assertTrue(failure.getMessage().startsWith("step test execution.command[1] "));
 		assertTrue(jobs.findByPipeline(pipeline.id(), pipeline.source()).isEmpty());
