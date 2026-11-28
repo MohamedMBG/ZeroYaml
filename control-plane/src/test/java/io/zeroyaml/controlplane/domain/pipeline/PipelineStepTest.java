@@ -68,7 +68,9 @@ class PipelineStepTest {
 
 	@Test
 	void rejectsSelfDuplicateMalformedOrMissingDependencies() {
-		assertThrows(IllegalArgumentException.class, () -> new PipelineStep("test", EXECUTION, List.of("test")));
+		var self = assertThrows(IllegalArgumentException.class,
+				() -> new PipelineStep("test", EXECUTION, List.of("test")));
+		assertEquals("step test dependsOn creates a cycle by naming itself", self.getMessage());
 		assertThrows(IllegalArgumentException.class,
 				() -> new PipelineStep("test", EXECUTION, List.of("build", "build")));
 		assertThrows(IllegalArgumentException.class, () -> new PipelineStep("test", EXECUTION, List.of("Build")));

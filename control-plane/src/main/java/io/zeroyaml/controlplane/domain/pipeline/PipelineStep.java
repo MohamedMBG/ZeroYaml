@@ -34,19 +34,22 @@ public record PipelineStep(String name, ExecutionDefinition execution, List<Stri
 	private static final Pattern NAME_FORMAT = Pattern.compile("[a-z0-9]([a-z0-9._-]*[a-z0-9])?");
 
 	public PipelineStep {
-		name = requireValidName(name);
-		Objects.requireNonNull(execution, "execution must not be null");
-		Objects.requireNonNull(dependsOn, "dependsOn must not be null");
-		// copyOf also rejects a null entry.
-		dependsOn = List.copyOf(dependsOn);
+		requireValidName(name);
+		Objects.requireNonNull(execution, "step " + name + " execution must not be null");
+		Objects.requireNonNull(dependsOn, "step " + name + " dependsOn must not be null");
+		dependsOn = dependsOn.stream().map(dependency ->
+				Objects.requireNonNull(dependency, "step " + name + " dependsOn must not contain null names")).toList();
 		var seen = new HashSet<String>();
 		for (var dependency : dependsOn) {
-			requireValidName(dependency);
+			if (!isValidName(dependency)) {
+				throw new IllegalArgumentException("step " + name + " dependsOn must contain valid step names");
+			}
 			if (dependency.equals(name)) {
-				throw new IllegalArgumentException("step must not depend on itself: " + name);
+				throw new IllegalArgumentException("step " + name + " dependsOn creates a cycle by naming itself");
 			}
 			if (!seen.add(dependency)) {
-				throw new IllegalArgumentException("step " + name + " lists dependency more than once: " + dependency);
+				throw new IllegalArgumentException(
+						"step " + name + " dependsOn lists a dependency more than once: " + dependency);
 			}
 		}
 	}
@@ -61,12 +64,15 @@ public record PipelineStep(String name, ExecutionDefinition execution, List<Stri
 		this(name, execution, List.of());
 	}
 
-	private static String requireValidName(String name) {
-		if (name == null || name.length() > MAX_NAME_LENGTH || !NAME_FORMAT.matcher(name).matches()) {
+	private static void requireValidName(String name) {
+		if (!isValidName(name)) {
 			throw new IllegalArgumentException(
 					"name must be 1 to " + MAX_NAME_LENGTH + " lowercase letters, digits, '.', '_' or '-', "
 							+ "starting and ending with a letter or digit");
 		}
-		return name;
+	}
+
+	private static boolean isValidName(String name) {
+		return name != null && name.length() <= MAX_NAME_LENGTH && NAME_FORMAT.matcher(name).matches();
 	}
 }

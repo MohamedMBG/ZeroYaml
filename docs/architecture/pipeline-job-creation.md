@@ -32,15 +32,27 @@ pipelines.
 
 - **Order** is the order of `Pipeline.steps()`, never sorted or reordered. It
   does not depend on timestamps, which are equal within one call.
-- **Validity** comes from the model: a pipeline with no steps, a duplicate step
-  name, an invalid step name, or an empty or blank command cannot be
-  constructed, so every step that reaches translation is executable.
+- **Validity** comes from the model's graph and field checks and the
+  application's execution checks before translation.
 - **Identity** is deterministic and covers the Job definition, so an identity
   always means one definition. Step names are unique within a pipeline, so the
   identities in one pipeline are distinct. The same step name in another
   pipeline, or the same step with another command, working directory, or
   source, gives another identity. Length prefixes keep argument boundaries
   (`make test` against `make`, `test`) from sharing an identity.
+
+## Validation before recording
+
+The Control Plane rejects an invalid dependency graph when it constructs the
+plan. `PipelineJobCreationService.createJobs` checks the execution of every
+step before translating the plan. Commands must have nonblank arguments
+without NUL characters. Working directories must be repository-relative, use
+no colon or NUL, and have no `..` path segment. Both slash styles are checked.
+Errors identify the step and field, including the index of a rejected argument.
+
+A rejection records no Jobs and emits no acceptance events. The push worker
+logs the error and exits before Runner dispatch. Availability of the configured
+image, the executable, or the checked-out files is determined during execution.
 
 ## Recording and idempotency (application)
 

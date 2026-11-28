@@ -122,6 +122,11 @@ The Runner Docker execution sandbox for issue #25 is merged into `main`. A Runne
   - Review follow-up records each execution ID before Docker resource creation and uses those IDs to remove only the test Runner's remaining containers and volumes after it stops. A Docker-backed test checks cleanup and isolation from another execution; it passed in the Windows and CI runs recorded below.
   - A later Windows rerun failed the end-to-end test with the Runner warning `job output final marker was not acknowledged`. Diagnosed cause: grpc-go's DNS resolver also queries the `_grpc_config.localhost` TXT record when the target is a host name, and on that Windows machine the query waited about 11 s for a DNS timeout. The first Job's log records and final marker therefore missed their 5 s close bound; IP-literal targets skip DNS and were unaffected. The Runner's Job log client now disables DNS service-config lookup, which ZeroYAML does not use, and the warning now includes the gRPC status code and whether the close deadline expired, without the remote error message. With the fix, `FirstPipelineEndToEndTest` passed on Windows, and CI run 43492641171 passed it on Linux.
   - On Windows, `ZEROYAML_E2E_TESTS=1` with Control Plane `.\mvnw.cmd --batch-mode verify` passed 505 tests in an isolated source copy; Runner `go test ./...` also passed. The first image pull timed out, and the test passed after the checkout image was pulled. The fixture uses a simulated Maven wrapper and does not contact GitHub or download project dependencies.
+- Issue #173, plan validation before dispatch: proposed. The Control Plane
+  reports invalid dependencies and unsupported command or working-directory
+  fields before it records any Jobs for the plan.
+  - Local verification on 2026-11-28 passed all 549 Control Plane tests with
+    the signed-push end-to-end test enabled, and `go test ./...` passed.
 
 ## Roadmap
 

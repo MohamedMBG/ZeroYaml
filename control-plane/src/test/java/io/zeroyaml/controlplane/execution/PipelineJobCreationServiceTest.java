@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.zeroyaml.controlplane.domain.job.ExecutionDefinition;
 import io.zeroyaml.controlplane.domain.job.Job;
@@ -71,6 +73,42 @@ class PipelineJobCreationServiceTest {
 			assertEquals(JobStatus.CREATED, recorded.status());
 			assertEquals(NOW, recorded.createdAt());
 		}
+	}
+
+	@Test
+	void recordsStepWithSupportedNestedWorkingDirectory() {
+		var execution = new ExecutionDefinition(List.of("./mvnw", "verify"), "modules\\service");
+		var pipeline = pipeline(new PipelineStep("test", execution));
+
+		var creation = service.createJobs(pipeline);
+
+		assertEquals(execution, jobs.find(creation.jobs().getFirst().jobId()).orElseThrow().execution());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"/etc", "C:\\work", "modules\\..\\service", "modules/name:part", "\u00a0/etc", "\u00a0", "dir\0name"})
+	void rejectsUnsupportedWorkingDirectoryBeforeRecordingAnyJob(String directory) {
+		var test = new PipelineStep("test", new ExecutionDefinition(List.of("make"), directory), List.of("build"));
+		var pipeline = pipeline(step("build", "make"), test);
+
+		var failure = assertThrows(IllegalArgumentException.class, () -> service.createJobs(pipeline));
+
+		assertTrue(failure.getMessage().startsWith("step test execution.workingDirectory "));
+		assertTrue(jobs.findByPipeline(pipeline.id(), pipeline.source()).isEmpty());
+		assertTrue(published.isEmpty());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"arg\0value", "\u00a0"})
+	void rejectsUnsupportedCommandArgumentBeforeRecordingAnyJob(String argument) {
+		var test = step("test", "make", argument);
+		var pipeline = pipeline(step("build", "make"), test);
+
+		var failure = assertThrows(IllegalArgumentException.class, () -> service.createJobs(pipeline));
+
+		assertTrue(failure.getMessage().startsWith("step test execution.command[1] "));
+		assertTrue(jobs.findByPipeline(pipeline.id(), pipeline.source()).isEmpty());
+		assertTrue(published.isEmpty());
 	}
 
 	@Test

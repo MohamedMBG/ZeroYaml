@@ -2,7 +2,9 @@ package io.zeroyaml.controlplane.execution;
 
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import io.zeroyaml.controlplane.domain.pipeline.Pipeline;
 import io.zeroyaml.controlplane.domain.pipeline.PipelineJobTranslator;
+import io.zeroyaml.controlplane.domain.pipeline.PipelineStep;
 import io.zeroyaml.controlplane.events.JobLifecycleEvent;
 import io.zeroyaml.controlplane.events.JobLifecycleEventPublisher;
 
@@ -47,6 +50,7 @@ import io.zeroyaml.controlplane.events.JobLifecycleEventPublisher;
 public class PipelineJobCreationService {
 
 	private static final Logger log = LoggerFactory.getLogger(PipelineJobCreationService.class);
+	private static final Pattern EDGE_WHITESPACE = Pattern.compile("(?U)\\A\\s++|(?<!\\s)\\s++\\z");
 
 	private final JobStore jobs;
 	private final JobLifecycleEventPublisher events;
@@ -70,16 +74,18 @@ public class PipelineJobCreationService {
 	}
 
 	/**
-	 * Records one Job per step of {@code pipeline}, skipping Jobs that are
-	 * already recorded.
+	 * Validates every step for execution before recording Jobs, skipping Jobs
+	 * that are already recorded.
 	 *
-	 * @param pipeline validated pipeline to execute
+	 * @param pipeline pipeline with a validated dependency graph
 	 * @return a reference to the recorded Job of every step, in pipeline order, and how many were
 	 *         new; callers read the Jobs through {@link JobStore#find} and change them only through
 	 *         {@link JobStore#update}
+	 * @throws IllegalArgumentException if a step cannot be represented as Runner execution arguments
 	 */
 	public PipelineJobCreation createJobs(Pipeline pipeline) {
 		Objects.requireNonNull(pipeline, "pipeline must not be null");
+		pipeline.steps().forEach(PipelineJobCreationService::validateExecution);
 
 		var planned = translator.translate(pipeline, clock.instant());
 		var recorded = new ArrayList<PipelineJobReference>(planned.size());
@@ -97,6 +103,28 @@ public class PipelineJobCreationService {
 		var creation = new PipelineJobCreation(pipeline.id(), recorded, createdCount);
 		logCreation(pipeline, creation);
 		return creation;
+	}
+
+	private static void validateExecution(PipelineStep step) {
+		var execution = step.execution();
+		var command = execution.command();
+		for (int index = 0; index < command.size(); index++) {
+			var argument = command.get(index);
+			if (argument.indexOf('\0') >= 0 || EDGE_WHITESPACE.matcher(argument).matches()) {
+				throw new IllegalArgumentException(
+						"step " + step.name() + " execution.command[" + index + "] must be nonblank and contain no NUL");
+			}
+		}
+
+		// Match the Runner sandbox's path rules regardless of the Control Plane's host OS.
+		var directory = EDGE_WHITESPACE.matcher(execution.workingDirectory()).replaceAll("").replace('\\', '/');
+		var field = "step " + step.name() + " execution.workingDirectory";
+		if (directory.isEmpty() || directory.indexOf('\0') >= 0) {
+			throw new IllegalArgumentException(field + " must be nonblank and contain no NUL");
+		}
+		if (directory.startsWith("/") || directory.contains(":") || Arrays.asList(directory.split("/")).contains("..")) {
+			throw new IllegalArgumentException(field + " must be repository-relative with no colon or '..' path segment");
+		}
 	}
 
 	/**
