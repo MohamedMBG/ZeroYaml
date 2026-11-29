@@ -140,8 +140,9 @@ class PipelineOrchestrator implements RepositoryPushEventHandler, JobCompletionL
 	private void retryRateLimited() {
 		var due = rateLimitedPushes.values().stream().filter(push -> !push.retryAt().isAfter(clock.instant())).toList();
 		for (var push : due) {
-			rateLimitedPushes.remove(push.event().deliveryId());
-			process(push.event(), push.attempt());
+			var deliveryId = push.event().deliveryId();
+			rateLimitedPushes.remove(deliveryId);
+			runLogged("push delivery " + deliveryId, () -> process(push.event(), push.attempt()));
 		}
 	}
 

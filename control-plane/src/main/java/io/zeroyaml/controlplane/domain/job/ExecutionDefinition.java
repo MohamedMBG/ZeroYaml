@@ -17,6 +17,7 @@ public record ExecutionDefinition(List<String> command, String workingDirectory)
 		if (command.isEmpty()) {
 			throw new IllegalArgumentException("command must contain at least one argument");
 		}
+		// Preserve null entries until validation can report their indices.
 		command = command.stream().toList();
 		for (int index = 0; index < command.size(); index++) {
 			var argument = command.get(index);

@@ -23,6 +23,7 @@ import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import io.zeroyaml.controlplane.domain.job.ExecutionDefinition;
@@ -95,6 +96,34 @@ class PipelineJobCreationServiceTest {
 		assertEquals("source.location scheme must be https, http, or file", failure.getMessage());
 		assertTrue(jobs.findByPipeline(PIPELINE_ID, source).isEmpty());
 		assertTrue(published.isEmpty());
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+			"file://nas/acme/app, authority must be empty or localhost",
+			"file://localhost:80/acme/app, authority must be empty or localhost",
+			"file:acme/app, path must be absolute",
+			"file://localhost, path must be absolute",
+			"file:///C:relative, path must be absolute"
+	})
+	void rejectsUnsupportedFileLocationsWithoutRecordingJobs(String location, String reason) {
+		var source = new RepositoryReference(URI.create(location), SOURCE.revision());
+		var pipeline = new Pipeline(PIPELINE_ID, source, List.of(step("build", "make")));
+
+		var failure = assertThrows(InvalidExecutionPlanException.class, () -> service.createJobs(pipeline));
+
+		assertEquals("source.location file " + reason, failure.getMessage());
+		assertTrue(jobs.findByPipeline(PIPELINE_ID, source).isEmpty());
+		assertTrue(published.isEmpty());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"file:///srv/acme/app", "file://localhost/srv/acme/app", "file:///C:/src/acme/app"})
+	void acceptsFileLocationsWithALocalAuthorityAndAnAbsolutePath(String location) {
+		var source = new RepositoryReference(URI.create(location), SOURCE.revision());
+		var pipeline = new Pipeline(PIPELINE_ID, source, List.of(step("build", "make")));
+
+		assertEquals(1, service.createJobs(pipeline).createdCount());
 	}
 
 	@Test

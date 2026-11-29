@@ -44,11 +44,13 @@ pipelines.
 ## Validation before recording
 
 The model rejects invalid dependency graphs and reports malformed fields
-during construction. For example, `ExecutionDefinition` reports the index
-of a blank command argument and identifies a blank `workingDirectory`.
+during construction. Inference identifies the zero-based position of a step
+that fails construction. A blank command argument also includes its argument
+index, and a blank directory identifies `workingDirectory`.
 
 Before translation, `PipelineJobCreationService.createJobs` checks the
 source and every step. The source scheme must be `https`, `http`, or `file`.
+A `file` URI must have an empty or `localhost` authority and an absolute path.
 A trimmed revision must start with an ASCII letter or digit, contain only
 ASCII letters, digits, or `._/-`, and be at most 255 characters. Commands must
 have nonblank arguments without NUL characters. Working directories must be
@@ -57,10 +59,12 @@ Both slash styles are checked. Source errors name the field, and errors in
 this step check name the step and field, including the index of a rejected
 argument.
 
-A rejection records no Jobs and emits no acceptance events. The worker logs
-the rejection with the delivery, repository identity, and revision, abandons
-that push before dispatch, and continues processing other pushes and queued
-Jobs. The Runner still checks settings such as the local source root and
+Both checks run before recording Jobs or emitting acceptance events. The
+worker logs a Job creation rejection at WARN with the delivery, repository
+identity, revision, and field. A failure during inference is logged with the
+delivery ID. Either outcome stops processing that push before dispatch, and
+the retry scan continues with the remaining pushes and queued Jobs. The
+Runner checks the local source root, resolves paths on its host, and
 determines whether the image, executable, and checked-out files are available.
 
 ## Recording and idempotency (application)

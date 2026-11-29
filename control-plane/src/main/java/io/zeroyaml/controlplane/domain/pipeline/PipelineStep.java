@@ -34,9 +34,14 @@ public record PipelineStep(String name, ExecutionDefinition execution, List<Stri
 	private static final Pattern NAME_FORMAT = Pattern.compile("[a-z0-9]([a-z0-9._-]*[a-z0-9])?");
 
 	public PipelineStep {
-		requireValidName(name);
+		if (!isValidName(name)) {
+			throw new IllegalArgumentException(
+					"name must be 1 to " + MAX_NAME_LENGTH + " lowercase letters, digits, '.', '_' or '-', "
+							+ "starting and ending with a letter or digit");
+		}
 		Objects.requireNonNull(execution, "step " + name + " execution must not be null");
 		Objects.requireNonNull(dependsOn, "step " + name + " dependsOn must not be null");
+		// Preserve null entries until validation can report their indices.
 		dependsOn = dependsOn.stream().toList();
 		var seen = new HashSet<String>();
 		for (int index = 0; index < dependsOn.size(); index++) {
@@ -63,14 +68,6 @@ public record PipelineStep(String name, ExecutionDefinition execution, List<Stri
 	 */
 	public PipelineStep(String name, ExecutionDefinition execution) {
 		this(name, execution, List.of());
-	}
-
-	private static void requireValidName(String name) {
-		if (!isValidName(name)) {
-			throw new IllegalArgumentException(
-					"name must be 1 to " + MAX_NAME_LENGTH + " lowercase letters, digits, '.', '_' or '-', "
-							+ "starting and ending with a letter or digit");
-		}
 	}
 
 	private static boolean isValidName(String name) {

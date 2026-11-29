@@ -44,6 +44,7 @@ public record Pipeline(PipelineId id, RepositoryReference source, List<PipelineS
 		Objects.requireNonNull(id, "id must not be null");
 		Objects.requireNonNull(source, "source must not be null");
 		Objects.requireNonNull(steps, "steps must not be null");
+		// Preserve null entries until validation can report their indices.
 		steps = steps.stream().toList();
 		if (steps.isEmpty()) {
 			throw new IllegalArgumentException("steps must contain at least one step");

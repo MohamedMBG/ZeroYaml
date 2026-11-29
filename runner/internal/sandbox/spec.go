@@ -165,6 +165,7 @@ func containerWorkingDirectory(workingDirectory string) (string, error) {
 	return path.Join(workspaceMountPath, normalized), nil
 }
 
+// Keep the static source checks aligned with PipelineJobCreationService.validateSource.
 func resolveSource(repository *runnerv1.JobRepository, localSourceRoot string) (Source, error) {
 	revision := strings.TrimSpace(repository.GetRevision())
 	if len(revision) > maxRevisionLength || !revisionPattern.MatchString(revision) {

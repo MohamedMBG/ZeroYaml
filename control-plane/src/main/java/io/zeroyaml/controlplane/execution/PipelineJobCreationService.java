@@ -56,6 +56,7 @@ public class PipelineJobCreationService {
 	private static final Pattern EDGE_WHITESPACE = Pattern.compile("(?U)\\A\\s++|(?<!\\s)\\s++\\z");
 	private static final Set<String> SOURCE_SCHEMES = Set.of("https", "http", "file");
 	private static final Pattern SOURCE_REVISION = Pattern.compile("[0-9A-Za-z][0-9A-Za-z._/-]{0,254}");
+	private static final Pattern WINDOWS_ABSOLUTE_PATH = Pattern.compile("[A-Za-z]:[/\\\\]");
 
 	private final JobStore jobs;
 	private final JobLifecycleEventPublisher events;
@@ -113,8 +114,24 @@ public class PipelineJobCreationService {
 
 	private static void validateSource(RepositoryReference source) {
 		// Keep these static checks aligned with resolveSource in the Runner sandbox.
-		if (!SOURCE_SCHEMES.contains(source.location().getScheme().toLowerCase(Locale.ROOT))) {
+		var location = source.location();
+		var scheme = location.getScheme().toLowerCase(Locale.ROOT);
+		if (!SOURCE_SCHEMES.contains(scheme)) {
 			throw new InvalidExecutionPlanException("source.location scheme must be https, http, or file");
+		}
+		if (scheme.equals("file")) {
+			var authority = location.getRawAuthority();
+			if (authority != null && !authority.equals("localhost")) {
+				throw new InvalidExecutionPlanException("source.location file authority must be empty or localhost");
+			}
+			var path = location.getPath();
+			// The Runner removes the URI's leading slash from drive-qualified paths.
+			if (path != null && path.length() >= 3 && path.startsWith("/") && path.charAt(2) == ':') {
+				path = path.substring(1);
+			}
+			if (path == null || !(path.startsWith("/") || WINDOWS_ABSOLUTE_PATH.matcher(path).lookingAt())) {
+				throw new InvalidExecutionPlanException("source.location file path must be absolute");
+			}
 		}
 		var revision = EDGE_WHITESPACE.matcher(source.revision()).replaceAll("");
 		if (!SOURCE_REVISION.matcher(revision).matches()) {
