@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Level;
@@ -199,6 +201,19 @@ class PipelineOrchestratorTest {
 		assertTrue(runner.dispatched.isEmpty());
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = {"http:///acme/app.git", "https:acme/app.git", "https://:443/acme/app.git"})
+	void rejectsHostlessRemoteSourceBeforeRecordingOrDispatchingJobs(String location) {
+		connect(true);
+		source.paths = Set.of("pom.xml");
+		source.location = URI.create(location);
+
+		orchestrator.handle(push("delivery-hostless-source"));
+
+		assertTrue(runner.dispatched.isEmpty());
+		assertTrue(jobs.findBySource(new RepositoryReference(source.location, REVISION.value())).isEmpty());
+	}
+
 	@Test
 	void retriesRateLimitedPushAfterTheRequestedDelay() {
 		connect(true);
@@ -341,12 +356,13 @@ class PipelineOrchestratorTest {
 
 		final AtomicInteger reads = new AtomicInteger();
 		volatile Set<String> paths = Set.of();
+		volatile URI location = LOCATION;
 		volatile boolean unavailable;
 		volatile boolean rateLimited;
 
 		@Override
 		public URI location(RepositoryIdentity repository) {
-			return URI.create("https://github.com/" + repository.fullName() + ".git");
+			return location;
 		}
 
 		@Override

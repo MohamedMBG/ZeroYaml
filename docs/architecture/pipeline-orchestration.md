@@ -44,9 +44,10 @@ The push is then processed on the orchestrator's worker thread:
    the inferred plan ends processing of that push and is logged with its
    delivery ID.
 4. `PipelineJobCreationService` validates the source and every step before
-   recording one Job per step. If validation rejects the plan, the worker logs
-   a warning with the delivery ID, repository, revision, and field, then ends
-   processing of that push. A redelivered valid push records nothing new.
+   recording one Job per step. HTTP and HTTPS source URLs must have a host.
+   If validation rejects the plan, the worker logs a warning with the delivery
+   ID, repository, revision, and field, then ends processing of that push. A
+   redelivered valid push records nothing new.
 5. `PipelineProgression` dispatches the first step that is ready after Job
    creation succeeds.
 

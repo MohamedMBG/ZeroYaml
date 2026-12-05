@@ -132,6 +132,8 @@ public class PipelineJobCreationService {
 			if (path == null || !(path.startsWith("/") || WINDOWS_ABSOLUTE_PATH.matcher(path).lookingAt())) {
 				throw new InvalidExecutionPlanException("source.location file path must be absolute");
 			}
+		} else if (location.getHost() == null) {
+			throw new InvalidExecutionPlanException("source.location must include a host for http and https");
 		}
 		var revision = EDGE_WHITESPACE.matcher(source.revision()).replaceAll("");
 		if (!SOURCE_REVISION.matcher(revision).matches()) {
