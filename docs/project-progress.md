@@ -1,6 +1,6 @@
 # ZeroYAML Project Progress
 
-Last updated: 2026-12-05 (Phase 3 hostless source validation follow-up in #288)
+Last updated: 2026-12-06 (Phase 3 plan validation review follow-up in #288)
 
 Current phase: 3
 
@@ -123,6 +123,8 @@ The Runner Docker execution sandbox for issue #25 is merged into `main`. A Runne
   - Local review verification on 2026-12-05 passed all 566 Control Plane
     tests with `ZEROYAML_E2E_TESTS=1` and `.\mvnw.cmd --batch-mode verify`.
     Runner `go test ./...` and repository `git diff --check` passed.
+  - Hosted CI and PR Automation passed at `fbb7bdf`. The validation guide now
+    records the HTTP(S) host requirement alongside the existing file URI rules.
 - Issue #280, bounded Runner-facing gRPC endpoint: merged through pull request #284 and closed.
   - `RunnerFacingGrpcServer` now runs calls on a fixed pool of 8 worker threads with a 256-task queue instead of grpc-java's unbounded cached executor. It admits at most 64 concurrent calls, answering the rest `RESOURCE_EXHAUSTED`, and allows 8 concurrent streams per connection. A task beyond the queue is rejected and its stream reset. The listener stays plaintext and unauthenticated until Phase 6.
   - `JobLogCallLimit` moved to `io.zeroyaml.controlplane.grpc` as `ConcurrentCallLimit`, which takes the listener name for its refusal text, and the executor factory both listeners use is now `BoundedGrpcExecutor`. The mTLS log listener keeps its existing bounds and refusal text.

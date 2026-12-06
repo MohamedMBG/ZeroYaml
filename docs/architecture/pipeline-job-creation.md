@@ -50,7 +50,8 @@ index, and a blank directory identifies `workingDirectory`.
 
 Before translation, `PipelineJobCreationService.createJobs` checks the
 source and every step. The source scheme must be `https`, `http`, or `file`.
-A `file` URI must have an empty or `localhost` authority and an absolute path.
+An `http` or `https` URI must have a host. A `file` URI must have an empty
+or `localhost` authority and an absolute path.
 A trimmed revision must start with an ASCII letter or digit, contain only
 ASCII letters, digits, or `._/-`, and be at most 255 characters. Commands must
 have nonblank arguments without NUL characters. Working directories must be
@@ -98,7 +99,7 @@ reached.
 
 Each call writes one info log line with the pipeline identity and the created
 and total counts. The repository location and revision are not logged: the
-the model can receive a location with credentials, and the pipeline identity is enough to
+location may include credentials, and the pipeline identity is enough to
 correlate the Jobs with the push that produced them.
 
 ## Limits
