@@ -799,13 +799,15 @@ to a dedicated mTLS listener, disabled until certificates are configured on both
 services. The existing registration/status endpoint does not serve logs. Capture
 retains at most 1 MiB or 256 data chunks per Job, followed by a final marker identifying truncation
 or interruption. Delivery uses `ZEROYAML_RUNNER_STATUS_REPORT_TIMEOUT` for each
-call; failures do not change execution status. The Control Plane retains at
-most 32 Jobs' logs in memory through `JobLogStore.snapshot`. Finished output or
-streams idle for at least five minutes can be evicted; full retention with recent
-active output refuses new Jobs' logs. Final markers after retention loss are
-accepted and stored as incomplete; records that would open a new stream for a
-terminal Job are refused. Restart
-loses all logs. `GET /api/v1/jobs/{jobId}/logs` reads retained output; it answers
+call; failures do not change execution status. The Control Plane stores every
+acknowledged record durably in PostgreSQL (`job_log` and `job_log_record`,
+migration V7) through `JdbcJobLogStore`, with no eviction; output survives
+restarts and is associated with its Job and the Job's pipeline run. Each append
+is atomic, records are never rewritten, and records from a restarted Runner
+process or with a replayed sequence are refused, so a disconnect cannot corrupt
+stored output. Final markers after a sequence gap are stored as incomplete;
+records that would open a log for a terminal Job are refused.
+`GET /api/v1/jobs/{jobId}/logs` reads stored output and the Job's `runId`; it answers
 `404` while `ZEROYAML_JOB_LOGS_READ_TOKEN` is unset or empty, a whitespace-only
 token fails startup, and every read needs `Authorization: Bearer <token>` of at
 least 32 characters (the scheme name is case-insensitive). There is no UI
@@ -816,11 +818,16 @@ separately from the gRPC log-ingress credentials. Proxies must connect to the
 Control Plane over HTTPS, and clients must use HTTPS from the first request.
 Plaintext reads return `403` before token validation or log lookup, without a
 redirect; forwarded headers cannot establish transport security. See the
-[reader TLS configuration](./docs/architecture/runner-job-logs.md#reading-retained-output)
+[reader TLS configuration](./docs/architecture/runner-job-logs.md#reading-stored-output)
 for an external configuration example. Log ingress runs on 8 fixed worker
 threads with at most 64 concurrent calls and 8 concurrent streams per connection. Raw command bytes are
-excluded from operational logs; arbitrary secrets printed by a command are
-not automatically redacted. Job output is read from Docker Engine frames over
+excluded from operational logs. Recognized credentials (URL user information,
+authorization values, bearer and GitHub tokens, PEM private keys, and the
+repository location's own credential) are masked as `***` by the Runner before
+delivery and again by the Control Plane before storage; other secrets a command
+prints are stored as printed. See
+[secret redaction](./docs/architecture/runner-job-logs.md#secret-redaction).
+Job output is read from Docker Engine frames over
 `docker system dial-stdio`; stdout and stderr observations are coalesced into one
 pending 4 KiB buffer per stream, flushed when full, on a write after the pending
 bytes have waited one minute, or at close. A stream switch does not flush, so

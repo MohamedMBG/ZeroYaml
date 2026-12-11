@@ -351,7 +351,7 @@ class FirstPipelineEndToEndTest {
 			assertTrue(row.get("queued_at") != null
 					&& row.get("started_at") != null
 					&& row.get("completed_at") != null, "lifecycle timestamps: " + rowContext);
-			var records = logs.snapshot(new JobId((UUID) row.get("id")));
+			var records = logs.find(new JobId((UUID) row.get("id"))).map(JobLogStore.JobLog::records).orElse(List.of());
 			assertTrue(records.stream().anyMatch(JobLogRecord::endOfOutput),
 					"missing final log marker: " + rowContext);
 			assertTrue(records.stream()

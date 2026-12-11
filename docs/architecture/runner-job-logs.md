@@ -1,9 +1,13 @@
 # Runner job logs
 
-The Runner captures Job container stdout and stderr. The Control Plane owns
-retention and exposure; receiving output never changes Job lifecycle state.
-Checkout output is excluded because Git diagnostics can expose repository
-credentials. No host environment variables are added to Job containers.
+The Runner captures Job container stdout and stderr, masks recognized
+credentials, and streams the output as structured records: stream, Runner
+observation time, sequence, Job, and Runner process. The Control Plane stores
+each record durably in PostgreSQL, associated with its Job and therefore with
+the Job's pipeline run, and exposes it to operators; receiving output never
+changes Job lifecycle state. Checkout output is excluded because Git
+diagnostics can expose repository credentials. No host environment variables
+are added to Job containers.
 
 ## Capture and delivery
 
@@ -16,9 +20,9 @@ even if log following is interrupted by that deadline.
 Following reads retained output even when the command exited before the CLI
 attached. The Runner reads the HTTP response and decodes non-TTY Engine frames
 into stdout and stderr. Docker CLI stderr is discarded separately, so a CLI
-diagnostic cannot be attributed to the Job. Container bytes are forwarded as
-frames arrive, including stderr written before a
-cancelled follower exits. A follower error marks output incomplete without
+diagnostic cannot be attributed to the Job. Container bytes are masked and
+forwarded line by line as frames arrive (see [Secret redaction](#secret-redaction)),
+including stderr written before a cancelled follower exits. A follower error marks output incomplete without
 copying pipe contents into execution diagnostics.
 A follower process failure after a whole Engine frame also marks capture
 incomplete. On ordinary end of output, the Runner closes the request pipe and
@@ -38,12 +42,9 @@ line and exhaust the 256-chunk budget after a few KiB. Close flushes pending
 chunks oldest first byte first, before the final marker, using its detached
 context. No timer or background goroutine flushes idle output, so bytes
 followed by silence wait for the next write or the end of output. The
-one-minute age stays well below the Control Plane's five-minute idle eviction,
-so output that keeps arriving at least every few minutes keeps its retained
-prefix, while 256 chunks still cover more than two hours of
-one-line-per-minute output on both streams. Aged output is sent only on the
-next write, so a Job silent for longer than five minutes may still lose its
-retained prefix under capacity pressure.
+one-minute age lets slow output reach storage while the Job runs, while 256
+chunks still cover more than two hours of one-line-per-minute output on both
+streams.
 Partial lines, binary output, and split UTF-8 sequences
 are preserved. Sequence starts at 1 and increases across both streams in send
 order. `observed_at` is the Runner's UTC observation time of a chunk's first
@@ -74,7 +75,7 @@ the gap. The first chunk after the pause is a probe. Its success resumes deliver
 failure pauses delivery again. A stalled ingress therefore costs at most one
 deadline-bounded call per 30 seconds instead of consuming the execution
 deadline one chunk at a time, while a transient refusal, such as
-`RESOURCE_EXHAUSTED` during a retention burst or a short network interruption,
+`RESOURCE_EXHAUSTED` from the ingress call limit or a short network interruption,
 loses only the output of one pause. A send cancelled by the Runner itself (the
 drain bound, a Job timeout, or a cancellation) is lost but not counted as a
 failure, because it says nothing about the ingress; otherwise it could start a
@@ -117,7 +118,7 @@ Non-zero command exit alone does not make output incomplete. An empty command
 output still has a final marker. When execution ends before the Job container
 start is attempted (workspace creation, checkout, or Job container creation
 failed, or the execution was stopped first), no command output can exist, so no
-record is sent: the reader answers `404` and no retention slot is used. The
+record is sent: the reader answers `404` and nothing is stored. The
 terminal status report carries the failure. A failed start still gets a final
 marker, because the command may have run. Final delivery uses a detached context, so
 cancellation can still be reported, and every call keeps its own timeout. The
@@ -142,6 +143,53 @@ The process shutdown budget still bounds the overall drain. Capture state
 locks are never held over network I/O. Closing cancels an active data call,
 waits for its completion under the caller's context, then attempts the final
 marker; marking an output-source error does not wait for delivery.
+
+## Secret redaction
+
+Recognized credentials are replaced by `***` before output leaves the Runner,
+and again before the Control Plane stores it. The rules recognize credentials
+that ZeroYAML itself handles or that commonly reach build output:
+
+| Rule | Example input | Stored as |
+| --- | --- | --- |
+| URL user information of at least three characters | `https://ci:token@host/repo.git` | `https://***@host/repo.git` |
+| HTTP authorization value | `Authorization: Bearer abc.def` | `Authorization: Bearer ***` |
+| Bearer token of at least 16 characters | `bearer eyJhbGciOi...` | `bearer ***` |
+| GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) | `GITHUB_TOKEN=ghp_...` | `GITHUB_TOKEN=***` |
+| PEM private key block, including one still open at the end | `-----BEGIN RSA PRIVATE KEY-----` ... | `***` |
+
+Public keys, certificates, `git@host:repo` addresses, and e-mail addresses are
+not masked. Every rule replaces at least as many bytes as it writes, so masking
+never grows a chunk beyond 4096 bytes. Bytes outside a match, including
+invalid UTF-8, are unchanged.
+
+`runner/internal/joblogs.SecretFilter` masks each stream before chunking. It
+holds back the current partial line, at most 4096 bytes, and masks whole
+lines, so a credential written in several pieces is still recognized. A line
+longer than that is split after its last space or tab in the second half, or
+cut at 4096 bytes when it has none; a credential cut that way can escape the
+rules. A private key block spans lines: once a line opens one, every following
+line is masked until a line closes it, or until the end of output. A partial
+line is released at its terminator (`\n` or `\r`), at the 4096-byte bound, or
+when the stream ends, so output without a line ending, such as a prompt, can
+reach the Control Plane late. A held line observed before a cancellation or
+the drain bound still joins its stream's pending chunk and is sent by Close.
+The Runner also masks known credential values, wherever they appear: the
+password embedded in an `https` repository location, or the user name when it
+is the only credential, in decoded and percent-encoded form, if it has at
+least eight characters.
+
+`JobLogRedaction` applies the same rules to each received chunk before it is
+stored, so the Control Plane never relies on the Runner for redaction. It
+checks chunks independently, so for output from a Runner that did not mask, a
+credential split across two chunks is not recognized. Both rule sets must stay
+identical; their tests share the same vectors.
+
+Redaction recognizes patterns, not every secret: a password printed on its
+own, outside a URL or authorization header, is stored as printed unless the
+Runner knows it. Docker's own log files on the Runner host still hold the
+unmasked output while the Job container exists; they are deleted with the
+container.
 
 ## Resource and retention bounds
 
@@ -187,60 +235,54 @@ Runner identity field), protobuf timestamp validity, the
 existing Job's assigned Runner process, and strictly increasing sequences. The
 Control Plane records that assignment when it dispatches the Job, before
 `RunJob` is sent, so output is accepted from the first chunk. A Job that was
-never dispatched has no assignment, and its logs are refused. Admission uses a read-only
-`JobStore.find`: the assignment never changes once set. Later chunks and the final
-marker validate against the retained Runner identity without a PostgreSQL read.
-Admission checks retention capacity before that lookup, so overload never costs
-a database read per refused record. At full retention, a record that needs
-admission therefore returns `RESOURCE_EXHAUSTED` even if it would otherwise be
-refused for its attribution or a terminal Job; the capacity check is advisory
-and admission rechecks it under the retention lock.
-The retained check and append are atomic with eviction; an absent or evicted
-stream must pass authoritative attribution again before admission. Concurrent
-first records may each perform a lookup, but sequence validation still admits
-each observation at most once. No database lookup holds the retention lock, and
-log ingress never locks or updates the PostgreSQL Job row. Unknown Jobs return
-`NOT_FOUND`; malformed records return `INVALID_ARGUMENT`; wrong assignment,
-sequence conflicts, and post-final records return `FAILED_PRECONDITION`.
-Unexpected storage failures return `INTERNAL`, without exposing storage details
-to the caller; the server logs the exception and parsed Job identity at error
-level without logging chunk content.
+never dispatched has no assignment, and its logs are refused. The first record
+of a Job is attributed with a read-only `JobStore.find`: the assignment never
+changes once set. It then opens the Job's log for that Runner process; later
+records are checked against the opened log without reading the Job. A first
+record for a terminal Job is refused, because the Runner sends its final marker
+before the terminal status report. Log ingress never locks or updates the
+PostgreSQL Job row. Unknown Jobs return `NOT_FOUND`; malformed records return
+`INVALID_ARGUMENT`; wrong assignment, sequence conflicts, and post-final
+records return `FAILED_PRECONDITION`. Unexpected storage failures return
+`INTERNAL`, without exposing storage details to the caller; the server logs the
+exception and parsed Job identity at error level without logging chunk content.
+
+`JobLogStore` is the application-facing storage boundary, and
+`JdbcJobLogStore` stores output in the V7 tables `job_log` and
+`job_log_record` (see [Job persistence](./job-persistence.md#v7-job-output)).
+`job_log` holds one row per Job: the Runner process that opened the log, the
+last sequence, and the stored record and byte counts. Each append runs in one
+transaction that locks that row, checks the record with `JobLogProgress`,
+inserts the record, and advances the counters, so a record is stored whole or
+not at all, and concurrent records of one Job are checked in order. A call is
+acknowledged only after that transaction commits. Each Job is bounded to
+1 MiB of stored content and 257 records; there is no eviction and no
+cross-Job capacity limit, and no record is ever rewritten. Receipt time is
+recorded from the Control Plane clock; timestamps are stored with microsecond
+precision.
+
+Disconnects and restarts cannot corrupt stored output:
+
+- A Runner that disconnects mid-stream leaves every acknowledged record in
+  place. Without a final marker, completeness stays unknown.
+- A restarted Runner process has a new instance and starts again at sequence 1.
+  Its records are refused for a log opened by the earlier process, so they
+  cannot replace or interleave with its output.
+- A replayed or decreasing sequence is refused, so a record is never stored
+  twice or overwritten.
+- A Control Plane restart loses nothing: the next record continues from the
+  stored sequence.
+- A failure inside an append rolls the whole append back.
+
 Data chunks may skip missing sequence numbers after a delivery failure; a final
-marker following any gap is retained as incomplete, even if the sender reports
-complete delivery: acknowledged chunks may have been evicted locally. The
-server preserves the sender's sequence, timestamp, and truncation flag.
-Duplicate and decreasing sequences are refused rather than retained twice.
-A retained stream still accepts its remaining records after the Job reaches a
-terminal state, because status and output are separate observations. A record
-that needs admission (no retained stream, or an evicted one) for a terminal Job
-returns `FAILED_PRECONDITION`: the Runner sends its final marker before the
-terminal status report, so a legitimate record never needs admission after
-completion, and an evicted finished log cannot be reopened as a new fragment.
+marker following any gap is stored as incomplete, even if the sender reports
+complete delivery, because only part of the output was stored. The server
+preserves the sender's sequence, timestamp, and truncation flag.
 
-`JobLogStore` is the application-facing retention boundary. The in-memory
-implementation keeps at most 32 Jobs, each bounded to 1 MiB and 257 records.
-At capacity it evicts the oldest admitted Job whose output has a final marker
-or has received no records for at least five minutes. The idle interval uses
-Control Plane receipt time, independent of Runner timestamps. Successful
-appends refresh it; snapshots and rejected records do not. Recent active output
-is preserved. If all 32 slots have recent unfinished output, a new Job's chunks
-and final marker return `RESOURCE_EXHAUSTED` without changing existing output.
-Once a slot is available, later chunks from that sender can be admitted with
-their original sequences; the store marks the final record incomplete when
-earlier chunks are absent, including when only the final marker returns.
-Missing final markers therefore
-cannot occupy capacity indefinitely. Eviction happens only when admitting a new
-Job at capacity, with no background sweep. A running Job silent for five minutes
-can also lose its earlier output; late records may form a new retained fragment,
-and the missing initial sequences signal that earlier observations are absent.
-`snapshot(JobId)` returns immutable ordered records with defensive byte copies;
-an empty list means unknown or evicted output. Restart loses every record. Durable storage,
-search, and a browser viewer are outside this change.
+## Reading stored output
 
-## Reading retained output
-
-`GET /api/v1/jobs/{jobId}/logs` returns the retained output of one Job through
-`JobLogStore.snapshot`. It is disabled until `zeroyaml.job-logs.read.token`
+`GET /api/v1/jobs/{jobId}/logs` returns the stored output of one Job through
+`JobLogStore.find`, together with the pipeline run the Job belongs to. It is disabled until `zeroyaml.job-logs.read.token`
 (`ZEROYAML_JOB_LOGS_READ_TOKEN`) is set to a token of at least 32 characters;
 while it is unset or empty, every request answers `404`, like an absent
 endpoint. A token that is only whitespace, or that has surrounding whitespace,
@@ -250,7 +292,7 @@ contain secrets printed by user commands, so reading always requires
 (RFC 7235); the token is not. The token check runs before the Job identity is
 parsed and compares SHA-256 digests in constant time. One shared token is the
 smallest viable control while the Control Plane has no user authentication;
-anyone holding it can read every retained log, so store and rotate it like the
+anyone holding it can read every stored log, so store and rotate it like the
 webhook secret. Rotating it means restarting with a new value.
 
 Enabling the reader also requires native HTTPS on the Control Plane's HTTP
@@ -275,7 +317,7 @@ Spring Boot also supports keystores and SSL bundles; see its
 TLS-terminating proxies must re-encrypt their connection to the Control Plane.
 Forwarded headers never authorize plaintext access. Even if a deployment adds a
 plaintext connector, enabled reads on it return an empty `403` before checking
-the bearer token, parsing the Job identity, or consulting retention. The reader
+the bearer token, parsing the Job identity, or reading storage. The reader
 does not redirect or challenge plaintext requests. Clients must use HTTPS from
 the first request: rejecting a request cannot recover credentials already sent
 in plaintext. No loopback exception exists. An unset read token still disables
@@ -283,15 +325,16 @@ the reader with `404` and leaves local HTTP development available.
 
 | Status | Meaning |
 | --- | --- |
-| `200` | Retained data chunks in sequence order, `Cache-Control: no-store`. |
+| `200` | Stored data chunks in sequence order and the Job's run, `Cache-Control: no-store`. |
 | `400` | The Job identity is not a UUID. |
 | `401` | Missing, malformed, or wrong bearer token (`WWW-Authenticate: Bearer`). |
 | `403` | Enabled reader accessed over plaintext, regardless of credentials or forwarded headers. |
-| `404` | Reader disabled, or output unknown, evicted, or not yet received. |
+| `404` | Reader disabled, or output unknown or not yet received. |
 
 ```json
 {
   "jobId": "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+  "runId": 42,
   "endOfOutput": true,
   "truncated": false,
   "incomplete": false,
@@ -301,7 +344,9 @@ the reader with `404` and leaves local HTTP development available.
 }
 ```
 
-`content` is base64 of the raw bytes, so binary output and split UTF-8 survive;
+`runId` is the pipeline run the Job belongs to, as used by
+`/api/v1/pipeline-runs/{id}`, or `null` for a Job outside a run. `content` is
+base64 of the stored bytes, after redaction, so binary output and split UTF-8 survive;
 concatenate each stream's decoded bytes before decoding text. `endOfOutput` is
 false while the Job runs or when its final marker was lost; `truncated` and
 `incomplete` are then `null` because completeness is unknown. A response holds at
@@ -311,8 +356,8 @@ most once per minute, so unauthenticated callers cannot grow the operational
 log without bound; the warning carries the number of rejections since the
 previous one and never the presented credential.
 
-Output can contain secrets deliberately printed by user commands. No automatic
-redaction is claimed. Payloads are carried only in the log contract and never
+Output can still contain secrets that no redaction rule recognizes (see
+[Secret redaction](#secret-redaction)). Payloads are carried only in the log contract and never
 copied into execution status diagnostics or service operational logs. Remote
 delivery-error descriptions are also excluded from operational logs.
 
@@ -367,10 +412,11 @@ security.
 
 The server limits incoming log messages to 8192 bytes (including metadata fields
 in the protobuf record) and TLS handshakes to five seconds. Calls run on a fixed
-pool of 8 worker threads instead of grpc-java's unbounded cached executor: the
-retention lock and the Job lookup serialize most work, so more threads would
-only wait. At most 64 calls run at once, twice the 32 retained Jobs, because each
-Runner sends one call at a time per Job. Further calls are answered
+pool of 8 worker threads instead of grpc-java's unbounded cached executor: each
+call is one short PostgreSQL transaction, so more threads would mostly wait for
+database connections. At most 64 calls run at once, covering 64 Jobs producing
+output at the same time, because each Runner sends one call at a time per Job.
+Further calls are answered
 `RESOURCE_EXHAUSTED` immediately, before the certificate identity check, and the Runner treats
 them like any other lost chunk. One connection may open at most 8 concurrent
 streams; a Runner's further calls wait on its side under HTTP/2 flow control.
@@ -408,21 +454,34 @@ waiting for that bound, the follower stopping once the capture budget is spent,
 no final marker before the Job container starts, an allocation-free write into
 a pending chunk, the close bound on completed, timed-out, and cancelled
 executions, the final-marker reserve when a pending chunk send stalls, log endpoint validation at configuration load, and payload exclusion
-from operational logs. Control Plane transport tests cover byte
+from operational logs. Runner redaction tests cover every rule and the
+ordinary output it must leave alone, credentials written in pieces, partial
+lines held until their terminator or the end of the stream, private key blocks
+across lines and left open, known repository credentials, over-long lines,
+invalid UTF-8, the capture limit, and a held line retained after delivery
+stopped; a sandbox test masks a repository credential end to end. Control
+Plane transport tests cover byte
 fidelity, assignment validation, sequence rules, timestamp and payload bounds,
-the 1 MiB limit, completed-output and idle-stream eviction, active-retention
-saturation without a Job lookup, shared protocol and timestamp validation, the
+the 1 MiB limit, output of many Jobs stored without eviction, redaction before
+storage, a restarted Runner process and a replayed sequence that cannot replace
+stored output, shared protocol and timestamp validation, the
 concurrent call limit and permit release, including after executor rejection,
 the authenticated read endpoint with case-insensitive scheme matching,
 whitespace-token refusal, and rate-limited rejection warnings. Reader regressions
 cover startup refusal without native TLS or with forwarded-header trust, real
 HTTPS access with a trusted temporary certificate, and plaintext refusal on an
-additional connector despite forged forwarding headers. Tests also cover
-immutable snapshots, retained output of failed Jobs, and refused admission for
-terminal Jobs, including after a finished stream was evicted. Regression tests also cover independent
+additional connector despite forged forwarding headers, and the run of the Job
+in the response. Tests also cover
+immutable records, stored output of failed Jobs, and refused records for
+terminal Jobs. PostgreSQL tests of `JdbcJobLogStore` cover structured records
+with their Job and run, a Job outside a run, a Control Plane restart, a Runner
+disconnect and restart, rollback of a failed append, concurrent first records,
+the full per-Job budget, and credentials absent from the stored bytes; shared
+`JobLogProgress` and `JobLogRedaction` unit tests cover the sequence and
+masking rules. Regression tests also cover independent
 host clocks, sequence gaps after loss, cancellation of blocked delivery,
 connection reuse, TLS trust, forged certificate/request identities, read-only
-PostgreSQL attribution during a locked lifecycle update, and storage failures. Test
+PostgreSQL attribution and log opening during a locked lifecycle update, and storage failures. Test
 certificates and keys are generated in temporary storage; none are checked in.
 
 The isolated real-Docker test needs the Docker CLI, a running daemon, and

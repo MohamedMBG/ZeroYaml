@@ -44,12 +44,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Exercises validation, attribution, bounded retention, and byte fidelity over gRPC. */
+/** Exercises validation, attribution, per-Job bounds, redaction, and byte fidelity over gRPC. */
 class GrpcJobLogServiceTest {
 	private static final Instant CREATED = Instant.parse("2026-01-01T00:00:00Z");
 	private static final RunnerAssignment RUNNER = new RunnerAssignment("runner-1", "instance-1");
 	private final JobStore jobs = spy(new InMemoryJobStore());
-	private final JobLogStore logs = spy(new InMemoryJobLogStore());
+	private final InMemoryJobLogStore logs = spy(new InMemoryJobLogStore());
 	private ManagedChannel channel;
 	private Server server;
 	private JobLogServiceGrpc.JobLogServiceBlockingStub client;
@@ -87,7 +87,7 @@ class GrpcJobLogServiceTest {
 			var error = assertThrows(StatusRuntimeException.class,
 					() -> JobLogServiceGrpc.newBlockingStub(connection).appendJobLog(request(job, 1).build()));
 			assertEquals(Status.Code.UNAUTHENTICATED, error.getStatus().getCode());
-			assertTrue(logs.snapshot(job.id()).isEmpty());
+			assertTrue(logs.records(job.id()).isEmpty());
 		} finally {
 			connection.shutdownNow();
 			unprotected.shutdownNow();
@@ -102,42 +102,58 @@ class GrpcJobLogServiceTest {
 	}
 
 	@Test
-	void retainedChunksAndFinalMarkerNeedOnlyOneJobLookup() {
+	void storedChunksAndFinalMarkerNeedOnlyOneJobLookup() {
 		for (int sequence = 1; sequence <= JobLogRecord.MAX_CHUNKS; sequence++) {
 			client.appendJobLog(request(job, sequence).build());
 		}
 		client.appendJobLog(end(job, JobLogRecord.MAX_CHUNKS + 1).build());
 		verify(jobs).find(job.id());
-		assertEquals(JobLogRecord.MAX_CHUNKS + 1, logs.snapshot(job.id()).size());
+		assertEquals(JobLogRecord.MAX_CHUNKS + 1, logs.records(job.id()).size());
 	}
 
 	@Test
-	void retainedStreamStillRejectsAnotherRunnerInstanceWithoutLookup() {
+	void openLogStillRejectsAnotherRunnerInstanceWithoutLookup() {
 		client.appendJobLog(request(job, 1).build());
 		assertStatus(Status.Code.FAILED_PRECONDITION,
 				request(job, 2).setInstanceId("another-instance").build());
 		verify(jobs).find(job.id());
-		assertEquals(1, logs.snapshot(job.id()).size());
+		assertEquals(1, logs.records(job.id()).size());
 	}
 
 	@Test
-	void evictedStreamMustPassAuthoritativeAttributionAgain() {
-		client.appendJobLog(end(job, 1).build());
-		var active = runningJob();
-		client.appendJobLog(request(active, 1).build());
-		for (int index = 1; index < 32; index++) {
-			client.appendJobLog(request(runningJob(), 1).build());
-		}
-		assertTrue(logs.snapshot(job.id()).isEmpty());
-		// While every slot holds recent output, admission is refused before any lookup.
-		assertStatus(Status.Code.RESOURCE_EXHAUSTED,
-				request(job, 2).setInstanceId("another-instance").build());
-		verify(jobs).find(job.id());
-		client.appendJobLog(end(active, 2).build());
+	void restartedRunnerProcessCannotReplaceOutputOfTheDisconnectedOne() {
+		client.appendJobLog(request(job, 1).setContent(ByteString.copyFromUtf8("first")).build());
+		client.appendJobLog(request(job, 2).setContent(ByteString.copyFromUtf8("second")).build());
+		// The original process disconnects without a final marker. A restarted
+		// process has a new instance and restarts its sequence at 1.
 		assertStatus(Status.Code.FAILED_PRECONDITION,
-				request(job, 2).setInstanceId("another-instance").build());
-		verify(jobs, org.mockito.Mockito.times(2)).find(job.id());
-		assertTrue(logs.snapshot(job.id()).isEmpty());
+				request(job, 1).setInstanceId("restarted-instance").setContent(ByteString.copyFromUtf8("replacement")).build());
+		assertStatus(Status.Code.FAILED_PRECONDITION,
+				end(job, 3).setInstanceId("restarted-instance").build());
+		var records = logs.records(job.id());
+		assertEquals(List.of("first", "second"), records.stream()
+				.map(record -> new String(record.content(), java.nio.charset.StandardCharsets.UTF_8)).toList());
+		assertFalse(records.getLast().endOfOutput());
+	}
+
+	@Test
+	void replayedSequenceAfterReconnectLeavesStoredContentUnchanged() {
+		client.appendJobLog(request(job, 1).setContent(ByteString.copyFromUtf8("acknowledged")).build());
+		assertStatus(Status.Code.FAILED_PRECONDITION,
+				request(job, 1).setContent(ByteString.copyFromUtf8("replayed")).build());
+		client.appendJobLog(request(job, 2).build());
+		assertEquals("acknowledged", new String(logs.records(job.id()).getFirst().content(),
+				java.nio.charset.StandardCharsets.UTF_8));
+	}
+
+	@Test
+	void masksRecognizedCredentialsBeforeStorage() {
+		var token = "ghp_" + "a".repeat(36);
+		client.appendJobLog(request(job, 1).setContent(ByteString.copyFromUtf8(
+				"clone https://x-access-token:" + token + "@github.com/org/repo.git\n")).build());
+		var stored = new String(logs.records(job.id()).getFirst().content(), java.nio.charset.StandardCharsets.UTF_8);
+		assertEquals("clone https://***@github.com/org/repo.git\n", stored);
+		assertFalse(stored.contains(token));
 	}
 
 	@Test
@@ -149,14 +165,14 @@ class GrpcJobLogServiceTest {
 			assertEquals(Status.Code.INTERNAL, error.getStatus().getCode());
 			assertEquals("Job log storage failed", error.getStatus().getDescription());
 		}
-		assertTrue(logs.snapshot(job.id()).isEmpty());
+		assertTrue(logs.records(job.id()).isEmpty());
 	}
 
 	@Test
 	void jobLookupStateFailuresAreInternalErrors() {
 		doThrow(new IllegalStateException("private lookup detail")).when(jobs).find(job.id());
 		assertStatus(Status.Code.INTERNAL, request(job, 1).build());
-		assertTrue(logs.snapshot(job.id()).isEmpty());
+		assertTrue(logs.records(job.id()).isEmpty());
 	}
 
 	@Test
@@ -165,7 +181,7 @@ class GrpcJobLogServiceTest {
 		client.appendJobLog(request(job, 1).setContent(ByteString.copyFrom(raw)).build());
 		client.appendJobLog(request(job, 2).setStream(JobLogStream.JOB_LOG_STREAM_STDERR).build());
 		client.appendJobLog(end(job, 3).build());
-		var records = logs.snapshot(job.id());
+		var records = logs.records(job.id());
 		assertEquals(3, records.size());
 		assertArrayEquals(raw, records.getFirst().content());
 		assertEquals(JobLogRecord.Stream.STDOUT, records.getFirst().stream());
@@ -183,8 +199,8 @@ class GrpcJobLogServiceTest {
 		job.fail(new io.zeroyaml.controlplane.domain.job.JobFailure("NON_ZERO_EXIT", "command failed"), CREATED.plusSeconds(3));
 		client.appendJobLog(end(job, 3).setIncomplete(true).setTruncated(true).build());
 		assertEquals(JobStatus.FAILED, job.status());
-		assertTrue(logs.snapshot(job.id()).getLast().incomplete());
-		assertTrue(logs.snapshot(job.id()).getLast().truncated());
+		assertTrue(logs.records(job.id()).getLast().incomplete());
+		assertTrue(logs.records(job.id()).getLast().truncated());
 	}
 
 	@Test
@@ -192,25 +208,17 @@ class GrpcJobLogServiceTest {
 		job.succeed(CREATED.plusSeconds(3), 0);
 		assertStatus(Status.Code.FAILED_PRECONDITION, request(job, 1).build());
 		assertStatus(Status.Code.FAILED_PRECONDITION, end(job, 1).build());
-		assertTrue(logs.snapshot(job.id()).isEmpty());
+		assertTrue(logs.records(job.id()).isEmpty());
 	}
 
 	@Test
-	void evictedFinishedStreamOfTerminalJobRefusesLaterRecords() {
+	void finishedLogOfTerminalJobRefusesLaterRecords() {
 		client.appendJobLog(request(job, 1).build());
 		client.appendJobLog(end(job, 2).build());
 		job.succeed(CREATED.plusSeconds(3), 0);
-		var active = runningJob();
-		client.appendJobLog(request(active, 1).build());
-		for (int index = 1; index < 32; index++) {
-			client.appendJobLog(request(runningJob(), 1).build());
-		}
-		assertTrue(logs.snapshot(job.id()).isEmpty());
-		// Free one slot so the refusal comes from the terminal Job, not capacity.
-		client.appendJobLog(end(active, 2).build());
 		assertStatus(Status.Code.FAILED_PRECONDITION, request(job, 3).build());
 		assertStatus(Status.Code.FAILED_PRECONDITION, end(job, 4).build());
-		assertTrue(logs.snapshot(job.id()).isEmpty());
+		assertEquals(2, logs.records(job.id()).size());
 	}
 
 	@Test
@@ -220,7 +228,7 @@ class GrpcJobLogServiceTest {
 		assertStatus(Status.Code.FAILED_PRECONDITION, request(job, 1).setInstanceId("other").build());
 		var queued = newJob();
 		assertStatus(Status.Code.FAILED_PRECONDITION, request(queued, 1).build());
-		assertTrue(logs.snapshot(job.id()).isEmpty());
+		assertTrue(logs.records(job.id()).isEmpty());
 	}
 
 	@Test
@@ -229,14 +237,14 @@ class GrpcJobLogServiceTest {
 		assertStatus(Status.Code.FAILED_PRECONDITION, request(job, 1).build());
 		client.appendJobLog(end(job, 2).build());
 		assertStatus(Status.Code.FAILED_PRECONDITION, request(job, 3).build());
-		assertEquals(2, logs.snapshot(job.id()).size());
+		assertEquals(2, logs.records(job.id()).size());
 	}
 
 	@Test
 	void finalMarkerWithMissingRetainedChunksIsAcknowledgedAndNormalized() {
 		client.appendJobLog(request(job, 2).build());
 		client.appendJobLog(end(job, 3).build());
-		var marker = logs.snapshot(job.id()).getLast();
+		var marker = logs.records(job.id()).getLast();
 		assertTrue(marker.endOfOutput());
 		assertTrue(marker.incomplete());
 		assertFalse(marker.truncated());
@@ -271,7 +279,7 @@ class GrpcJobLogServiceTest {
 				end(job, 1).setStream(JobLogStream.JOB_LOG_STREAM_STDERR).build()
 		);
 		for (var value : invalid) { assertStatus(Status.Code.INVALID_ARGUMENT, value); }
-		assertTrue(logs.snapshot(job.id()).isEmpty());
+		assertTrue(logs.records(job.id()).isEmpty());
 	}
 
 	@Test
@@ -282,41 +290,22 @@ class GrpcJobLogServiceTest {
 		}
 		assertStatus(Status.Code.INVALID_ARGUMENT, request(job, 257).build());
 		client.appendJobLog(end(job, 257).setTruncated(true).build());
-		var records = logs.snapshot(job.id());
+		var records = logs.records(job.id());
 		assertEquals(257, records.size());
 		assertEquals(1 << 20, records.stream().mapToInt(JobLogRecord::contentSize).sum());
 	}
 
 	@Test
-	void preservesActiveJobsAndRejectsNewLogsAtCapacity() {
-		client.appendJobLog(request(job, 1).build());
-		for (int count = 1; count < 32; count++) {
-			client.appendJobLog(request(runningJob(), 1).build());
+	void storesEveryJobsOutputWithoutEvictingFinishedOrIdleLogs() {
+		client.appendJobLog(end(job, 1).build());
+		var others = new java.util.ArrayList<Job>();
+		for (int count = 0; count < 40; count++) {
+			var other = runningJob();
+			client.appendJobLog(request(other, 1).build());
+			others.add(other);
 		}
-		var overflow = runningJob();
-		assertStatus(Status.Code.RESOURCE_EXHAUSTED, request(overflow, 1).build());
-		assertStatus(Status.Code.RESOURCE_EXHAUSTED, end(overflow, 2).setIncomplete(true).build());
-		// Refused admissions never cost a PostgreSQL read.
-		verify(jobs, never()).find(overflow.id());
-		assertEquals(1, logs.snapshot(job.id()).size());
-		client.appendJobLog(request(job, 2).build());
-		client.appendJobLog(end(job, 3).build());
-		client.appendJobLog(request(overflow, 2).build());
-		assertTrue(logs.snapshot(job.id()).isEmpty());
-		assertEquals(2, logs.snapshot(overflow.id()).getFirst().sequence());
-	}
-
-	@Test
-	void evictsOldestFinishedOutputWhilePreservingOlderActiveOutput() {
-		client.appendJobLog(request(job, 1).build());
-		var completed = runningJob();
-		client.appendJobLog(end(completed, 1).build());
-		for (int count = 2; count < 33; count++) {
-			client.appendJobLog(request(runningJob(), 1).build());
-		}
-		assertFalse(logs.snapshot(job.id()).isEmpty());
-		assertTrue(logs.snapshot(completed.id()).isEmpty());
-		client.appendJobLog(end(job, 2).build());
+		assertEquals(1, logs.records(job.id()).size());
+		others.forEach(other -> assertEquals(1, logs.records(other.id()).size()));
 	}
 
 	@Test
@@ -324,7 +313,7 @@ class GrpcJobLogServiceTest {
 		client.appendJobLog(request(job, 1).setObservedAt(Timestamp.newBuilder().setSeconds(CREATED.minusSeconds(3600).getEpochSecond())).build());
 		client.appendJobLog(request(job, 2).setObservedAt(Timestamp.newBuilder().setSeconds(CREATED.minusSeconds(7200).getEpochSecond())).build());
 		client.appendJobLog(end(job, 3).setObservedAt(Timestamp.newBuilder().setSeconds(CREATED.minusSeconds(7200).getEpochSecond())).build());
-		assertEquals(List.of(1L, 2L, 3L), logs.snapshot(job.id()).stream().map(JobLogRecord::sequence).toList());
+		assertEquals(List.of(1L, 2L, 3L), logs.records(job.id()).stream().map(JobLogRecord::sequence).toList());
 	}
 
 	@Test
@@ -333,9 +322,9 @@ class GrpcJobLogServiceTest {
 		client.appendJobLog(request(job, 4).build());
 		assertStatus(Status.Code.FAILED_PRECONDITION, request(job, 3).build());
 		client.appendJobLog(end(job, 5).setIncomplete(true).setTruncated(true).build());
-		assertEquals(List.of(2L, 4L, 5L), logs.snapshot(job.id()).stream().map(JobLogRecord::sequence).toList());
-		assertTrue(logs.snapshot(job.id()).getLast().incomplete());
-		assertTrue(logs.snapshot(job.id()).getLast().truncated());
+		assertEquals(List.of(2L, 4L, 5L), logs.records(job.id()).stream().map(JobLogRecord::sequence).toList());
+		assertTrue(logs.records(job.id()).getLast().incomplete());
+		assertTrue(logs.records(job.id()).getLast().truncated());
 	}
 
 	@Test
@@ -344,10 +333,10 @@ class GrpcJobLogServiceTest {
 		var record = new JobLogRecord(job.id(), RUNNER, 1, CREATED.plusSeconds(2), JobLogRecord.Stream.STDOUT, bytes, false, false, false);
 		logs.append(record);
 		bytes[0] = 'X';
-		var snapshot = logs.snapshot(job.id());
+		var snapshot = logs.records(job.id());
 		var copy = snapshot.getFirst().content();
 		copy[0] = 'Y';
-		assertEquals('s', logs.snapshot(job.id()).getFirst().content()[0]);
+		assertEquals('s', logs.records(job.id()).getFirst().content()[0]);
 		assertThrows(UnsupportedOperationException.class, () -> snapshot.clear());
 		assertFalse(record.toString().contains("sensitive-output"));
 	}

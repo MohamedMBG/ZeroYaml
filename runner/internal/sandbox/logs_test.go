@@ -64,6 +64,34 @@ func TestRunCapturesBothStreamsForSucceededAndFailedCommands(t *testing.T) {
 	}
 }
 
+func TestRunMasksRepositoryCredentialsBeforeOutputLeavesTheRunner(t *testing.T) {
+	docker := newFakeDocker()
+	sink := &logSink{}
+	s := newTestSandbox(docker)
+	s.logs = sink
+	s.stream = func(_ context.Context, stdout, stderr io.Writer, _ string) error {
+		// The credential is written in pieces and once without any recognizable context.
+		stdout.Write([]byte("remote: https://ci:hunter2-se"))
+		stdout.Write([]byte("cret@example.com/repo.git\n"))
+		stderr.Write([]byte("debug: hunter2-secret"))
+		return nil
+	}
+	spec := testSpec()
+	spec.Source.RemoteURL = "https://ci:hunter2-secret@example.com/repo.git"
+	if result := s.Run(context.Background(), spec); result.Outcome != OutcomeSucceeded {
+		t.Fatalf("result: %+v", result)
+	}
+	if len(sink.records) != 3 {
+		t.Fatalf("records = %+v", sink.records)
+	}
+	if got := string(sink.records[0].Content); got != "remote: https://***@example.com/repo.git\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	if got := string(sink.records[1].Content); got != "debug: ***" {
+		t.Fatalf("stderr = %q", got)
+	}
+}
+
 func TestRunOutputFailureKeepsCommandOutcomeAndMarksIncomplete(t *testing.T) {
 	docker := newFakeDocker()
 	sink := &logSink{}

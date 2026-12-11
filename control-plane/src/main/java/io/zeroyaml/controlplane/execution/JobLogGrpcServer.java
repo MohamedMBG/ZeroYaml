@@ -18,11 +18,12 @@ import io.zeroyaml.controlplane.grpc.ConcurrentCallLimit;
  * Owns the optional mTLS log listener, isolated from the legacy Runner transport.
  *
  * <p>Calls run on a fixed pool instead of grpc-java's unbounded cached
- * executor. The retention lock and the Job lookup serialize most work, so more
- * threads would only wait. Each Runner sends one call at a time per Job and
- * retention holds at most 32 Jobs, so {@value #MAX_CONCURRENT_CALLS} concurrent
- * calls leave headroom; {@link ConcurrentCallLimit} refuses the rest with
- * {@code RESOURCE_EXHAUSTED}.</p>
+ * executor. Each call is one short PostgreSQL transaction, so more threads
+ * would mostly wait for database connections. Each Runner sends one call at a
+ * time per Job, so {@value #MAX_CONCURRENT_CALLS} concurrent calls cover 64
+ * Jobs producing output at once; {@link ConcurrentCallLimit} refuses the rest
+ * with {@code RESOURCE_EXHAUSTED}, and the Runner reports the lost chunk in its
+ * final marker.</p>
  *
  * <p>The call limit runs on the executor, so a refused call still takes a queue
  * slot for its start task. grpc-java serializes each call's events into at most

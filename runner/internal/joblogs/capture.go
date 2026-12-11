@@ -25,11 +25,10 @@ const (
 var ErrOutputLimit = errors.New("job output capture budget exhausted")
 
 // maxPendingAge bounds how long pending output waits for a full chunk once more
-// output arrives. Aged output is sent on the next write to either stream; no
-// timer flushes it, so a Job silent for longer than the Control Plane's
-// five-minute retention idle limit may still lose its retained prefix under
-// capacity pressure. The age is high enough to protect the chunk budget: 256
-// chunks still cover more than two hours of slow output on both streams.
+// output arrives, so slow output still reaches durable storage while the Job
+// runs. Aged output is sent on the next write to either stream; no timer
+// flushes it. The age is high enough to protect the chunk budget: 256 chunks
+// still cover more than two hours of slow output on both streams.
 const maxPendingAge = time.Minute
 
 // maxConsecutiveFailures pauses data delivery once the ingress has failed this
@@ -45,8 +44,8 @@ const maxConsecutiveFailures = 2
 // after the cooldown is a probe whose success resumes delivery and whose
 // failure pauses it again. A stalled ingress therefore costs at most one call
 // bounded by ZEROYAML_RUNNER_STATUS_REPORT_TIMEOUT (5 seconds by default) per
-// 30 seconds, while transient refusals such as RESOURCE_EXHAUSTED during a
-// retention burst, or a short network interruption, lose only the output
+// 30 seconds, while transient refusals such as RESOURCE_EXHAUSTED from the
+// ingress call limit, or a short network interruption, lose only the output
 // observed during one cooldown.
 const deliveryCooldown = 30 * time.Second
 
@@ -196,6 +195,47 @@ func (w streamWriter) Write(p []byte) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// heldWriter accepts output that a filter observed earlier but held back, such
+// as a SecretFilter's partial line, after its stream has ended.
+type heldWriter interface {
+	writeHeld(p []byte) (int, error)
+}
+
+// writeHeld behaves like Write while delivery runs. After StopDelivery or
+// cancellation, Write drains new output, but these bytes were observed before
+// the stop, like the bytes already pending, so they join the stream's pending
+// chunk, which Close sends under its own context. Bytes that do not fit the
+// pending chunk or the budget are dropped and the output marked truncated.
+// It must not run concurrently with a Write or Close of the same capture.
+func (w streamWriter) writeHeld(p []byte) (int, error) {
+	c := w.capture
+	if c.ctx.Err() == nil {
+		return w.Write(p)
+	}
+	// In-flight sends end promptly once delivery stops, so the token returns.
+	<-c.delivery
+	defer func() { c.delivery <- struct{}{} }()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pending := &c.pending[w.stream-1]
+	room := min(MaxChunkBytes-len(pending.content), MaxOutputBytes-c.bytes)
+	if c.closed || pending.sealed || (len(pending.content) == 0 && c.chunks == MaxChunks) {
+		room = 0
+	}
+	if room > 0 && len(pending.content) == 0 {
+		c.chunks++
+		pending.content = make([]byte, 0, MaxChunkBytes)
+		pending.observedAt = c.now().UTC()
+	}
+	size := min(len(p), room)
+	pending.content = append(pending.content, p[:size]...)
+	c.bytes += size
+	if size < len(p) {
+		c.truncated = true
+	}
+	return len(p), nil
 }
 
 // drainStopped accepts n bytes written after delivery stopped without retaining
