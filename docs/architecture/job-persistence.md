@@ -117,3 +117,45 @@ signal timestamp used for an atomic 30-second cooldown. This upgrade preserves
 the V5 checksum. Before upgrading, back up the database and drain pre-upgrade
 live work where possible. To roll back, stop the Control Plane and restore its
 pre-upgrade database backup, including Flyway history, then reconcile later writes.
+
+## V7 Job output
+
+V7 adds durable Job output. `job_log` holds one row per Job that produced
+output: the Runner process (`runner_id`, `runner_instance_id`) that opened the
+log, the last stored sequence, the stored record and byte counts, whether the
+final marker is stored, and the first and last receipt times. `job_log_record`
+holds each acknowledged record under the primary key `(job_id, sequence)`:
+stream, Runner observation time, Control Plane receipt time, content after
+secret redaction, and the final-marker flags. Check constraints repeat the
+contract bounds: sequences 1 to 257, at most 4096 bytes per chunk, at most
+1 MiB and 257 records per Job, and empty final markers without a stream.
+
+A log reaches its pipeline run through `job.pipeline_run_id`; the run is not
+copied. `job_log.job_id` has no foreign key to `job`, because checking one
+takes a `FOR KEY SHARE` lock that waits for any lifecycle update holding the
+Job row `FOR UPDATE`, which would make log ingress queue behind status
+reconciliation. Ingress opens a log only after attributing the record to an
+existing, assigned Job, and Jobs are never deleted. `job_log_record.job_id`
+references `job_log`.
+
+Appends lock the `job_log` row through commit and never update a stored
+record (see [Runner job logs](./runner-job-logs.md#resource-and-retention-bounds)).
+Stored output is kept until it is deleted manually; there is no retention
+policy yet.
+
+V7 only adds tables, so it needs no data migration or drain. To roll back,
+stop the V7 Control Plane, export the output if it must be kept, for example
+with `pg_dump --table=job_log --table=job_log_record`, and remove the tables
+and their history entry in one transaction:
+
+```sql
+BEGIN;
+DROP TABLE job_log_record;
+DROP TABLE job_log;
+DELETE FROM flyway_schema_history WHERE version = '7';
+COMMIT;
+```
+
+Then start the previous release, which keeps output in memory again. Output
+stored by V7 is lost unless it was exported. Starting V7 again reapplies the
+migration with empty tables.

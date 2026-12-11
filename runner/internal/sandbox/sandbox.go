@@ -131,9 +131,11 @@ type Sandbox struct {
 
 // jobOutput is the Job container's log capture. started records that the
 // container start was attempted; before that no command output can exist, so
-// Run sends no final marker.
+// Run sends no final marker. secrets are known credential values that are
+// masked in the output before it is captured.
 type jobOutput struct {
 	capture *joblogs.Capture
+	secrets []string
 	started bool
 }
 
@@ -187,7 +189,10 @@ func (s *Sandbox) Run(ctx context.Context, spec Spec) Result {
 	}
 	s.logger.InfoContext(ctx, "job execution starting", slog.String("execution_id", executionID))
 
-	output := &jobOutput{capture: joblogs.NewCapture(runCtx, spec.JobID, s.logs)}
+	output := &jobOutput{
+		capture: joblogs.NewCapture(runCtx, spec.JobID, s.logs),
+		secrets: joblogs.URLCredentials(spec.Source.RemoteURL),
+	}
 	result := s.run(ctx, runCtx, executionID, spec, output)
 	result.ExecutionID = executionID
 	result.RunDeadlineExceeded = result.Outcome == OutcomeTimedOut && spec.DeadlineIsRunTimeout &&
@@ -355,10 +360,21 @@ func (s *Sandbox) runContainer(
 	if s.logs != nil && output != nil && s.stream != nil {
 		// Following after start also reads output from a command that already
 		// exited. Checkout output is excluded because it can contain credentials.
+		// Credentials are masked per stream before capture, so they never leave
+		// the Runner.
 		capture := output.capture
+		stdout := joblogs.NewSecretFilter(capture.Writer(joblogs.Stdout), output.secrets)
+		stderr := joblogs.NewSecretFilter(capture.Writer(joblogs.Stderr), output.secrets)
 		followed = make(chan error, 1)
 		go func() {
-			followed <- s.stream(followCtx, capture.Writer(joblogs.Stdout), capture.Writer(joblogs.Stderr), containerID)
+			err := s.stream(followCtx, stdout, stderr, containerID)
+			// Held partial lines are released once following has ended, before
+			// Run closes the capture. A spent capture budget is already recorded
+			// as truncation and is not a follower failure.
+			if flushErr := errors.Join(stdout.Flush(), stderr.Flush()); flushErr != nil && !errors.Is(flushErr, joblogs.ErrOutputLimit) {
+				err = errors.Join(err, flushErr)
+			}
+			followed <- err
 		}()
 	}
 

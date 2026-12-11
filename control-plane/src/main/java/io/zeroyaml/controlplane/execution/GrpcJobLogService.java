@@ -10,7 +10,11 @@ import io.zeroyaml.contracts.runner.v1.AppendJobLogResponse;
 import io.zeroyaml.contracts.runner.v1.JobLogServiceGrpc;
 import io.zeroyaml.controlplane.domain.job.JobId;
 
-/** Bounded log ingress registered only on the authenticated TLS listener. */
+/**
+ * Bounded log ingress registered only on the authenticated TLS listener. A
+ * call is acknowledged only after its record is committed, so an
+ * acknowledged record survives a Runner disconnect or Control Plane restart.
+ */
 class GrpcJobLogService extends JobLogServiceGrpc.JobLogServiceImplBase {
 	private static final Logger log = LoggerFactory.getLogger(GrpcJobLogService.class);
 	private final JobLogRecorder recorder;
@@ -38,8 +42,6 @@ class GrpcJobLogService extends JobLogServiceGrpc.JobLogServiceImplBase {
 			}
 			observer.onNext(AppendJobLogResponse.getDefaultInstance());
 			observer.onCompleted();
-		} catch (JobLogCapacityException exception) {
-			observer.onError(Status.RESOURCE_EXHAUSTED.withDescription("Active Job log retention is full").asRuntimeException());
 		} catch (IllegalArgumentException exception) {
 			observer.onError(Status.INVALID_ARGUMENT.withDescription("Invalid job log record").asRuntimeException());
 		} catch (JobLogAttributionException | JobLogSequenceException exception) {
