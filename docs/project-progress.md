@@ -1,6 +1,6 @@
 # ZeroYAML Project Progress
 
-Last updated: 2026-12-10 (Phase 3 closeout and Phase 4 handoff)
+Last updated: 2026-12-11 (Phase 4 run summary work)
 
 Current phase: 4
 
@@ -200,7 +200,8 @@ The Runner Docker execution sandbox for issue #25 is merged into `main`. A Runne
 
 ## In progress
 
-- Phase 4 implementation issues #175–#179 were in Backlog at the handoff.
+- Issue #175 adds commit, trigger, duration, and ordered Job outcomes to the HTTPS v1 run summary. V7 records the trigger for new GitHub push runs and reports `UNKNOWN` for existing rows. The change is pending review and merge. See the [v1 run summary contract](./architecture/pipeline-orchestration.md#run-summary-api-v1).
+- Phase 4 issues #176–#179 were in Backlog at the handoff.
 
 ## Roadmap
 
