@@ -160,7 +160,7 @@ For the opt-in real-container first-pipeline test, follow [automated coverage](d
 
 ### Optional job logs
 
-Log delivery is disabled by default. The dedicated mTLS endpoint supports bounded output capture and completion metadata. The HTTPS reader at `GET /api/v1/jobs/{jobId}/logs` requires `ZEROYAML_JOB_LOGS_READ_TOKEN`, native HTTP-server TLS and `server.forward-headers-strategy=NONE`. Proxies must connect to the Control Plane over HTTPS. Enabling delivery overrides the job container log driver with bounded `local` logging; disabling it preserves the daemon default and starts no follower.
+Log delivery is disabled by default. The dedicated mTLS endpoint supports bounded output capture and completion metadata. Delivered output is stored in PostgreSQL with its job and pipeline run, and recognized credentials are masked before it leaves the runner and again before storage. The HTTPS reader at `GET /api/v1/jobs/{jobId}/logs` requires `ZEROYAML_JOB_LOGS_READ_TOKEN`, native HTTP-server TLS and `server.forward-headers-strategy=NONE`. Proxies must connect to the Control Plane over HTTPS. Enabling delivery overrides the job container log driver with bounded `local` logging; disabling it preserves the daemon default and starts no follower.
 
 See [Runner job logs](docs/architecture/runner-job-logs.md) for configuration, limits and ordering.
 
