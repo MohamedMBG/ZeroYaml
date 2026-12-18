@@ -1,6 +1,6 @@
 # ZeroYAML Project Progress
 
-Last updated: 2026-12-13 (Phase 4 GitHub check runs)
+Last updated: 2026-12-17 (local PR #299 concurrency review fixes)
 
 Current phase: 4
 
@@ -200,9 +200,35 @@ The Runner Docker execution sandbox for issue #25 is merged into `main`. A Runne
 - Issue #171, run cancellation, timeouts, and retries, merged through PR #290. V5 persists run outcomes and stop requests. V6 backfills terminal runs and adds a persisted cancellation cooldown. The operator API can stop active work over an authenticated Runner RPC. Job and run deadlines bound execution. The Control Plane retries explicit transient Runner refusals with persisted backoff and attempt limits, and settles ambiguous dispatches after the deadline and cleanup grace. See [Pipeline orchestration](./architecture/pipeline-orchestration.md#run-deadlines-cancellation-and-retries).
   - PR #290 passed the Runner, Control Plane, progress-file, phase-gate, secret-scan, and static-analysis checks.
 
+- Issue #175 merged through PR #296. The v1 run summary includes trigger, commit, duration, and ordered Job outcomes; V7 records the trigger.
+
 ## In progress
 
-- The local implementation for #177 publishes the lifecycle of accepted GitHub branch pushes through an optional GitHub App. It keeps the check ID across redelivery and links failures to the protected run and Job log endpoints. Unexpected start failures and conflicting build files fail the check, lost check records and plan links are retried, and a GitHub rate limit pauses all publication. The migration is V8, the next free version on `main`; #297 and #299 also use V8, so whichever pull requests merge later must renumber. The change is pending review and merge. See [GitHub check runs](./architecture/github-check-runs.md).
+- Issue #178: local implementation on `feat/issue-178-job-artifacts` adds opt-in
+  Runner collection from `artifacts/`, bounded mTLS chunk uploads, persistent
+  filesystem bundles with PostgreSQL metadata (V9), retention and size quotas,
+  and authenticated HTTPS downloads scoped to a run and Job. This work is not
+  merged or released, and #178 remains open pending review and human merge.
+  See [Job artifacts](architecture/job-artifacts.md). PR #299 follow-up isolates
+  sweeps from pipeline scheduling, retries only pre-write upload contention,
+  and retains the archive lease through the final reader and failed commits.
+  Download interruption cannot close another reader's descriptor. Bulk storage
+  reconciliation runs only on the reaper, with each candidate rechecked under
+  its per-Job lock. The next follow-up reserves cleanup, log flush, and
+  terminal reporting time before artifact capture. The durable ledger accounts for upload
+  bytes incrementally, preserving a durable charge across failed writes or
+  commit, and download admission has one bounded lock wait per replica.
+  Runner tests and vet passed; a PostgreSQL 17 smoke verified initial ledger startup,
+  rollback accounting, reaping, and nonblocking downloads. Initial local verification: isolated Control Plane `mvnw.cmd --batch-mode verify`
+  reported 661 tests, zero failures/errors, and three opt-in skips; Runner
+  `go test ./...`, `go vet ./...`, and the opt-in real-Docker artifact capture
+  regression passed. The working-tree Maven attempt hit the previously documented
+  editor/generated-class interference. Required remote checks and two approvals
+  remain pending.
+- Issue #176 is tracked separately in open PR #297 and is outside the #299 branch.
+
+- Issue #177 is merged through PR #300. Optional GitHub App check runs persist lifecycle publication, check IDs, trigger correlation, and retryable publication state. Its migration V8 is retained from main. See [GitHub check runs](./architecture/github-check-runs.md).
+
 - Phase 4 issues #176 and #178 have open pull requests (#297 and #299).
 
 ## Roadmap
@@ -262,3 +288,64 @@ The Runner Docker execution sandbox for issue #25 is merged into `main`. A Runne
 ## Update policy
 
 Every pull request must update this file so that the current state, completed work, in-progress work, next steps, and risks remain visible.
+
+PR #299 review fixes remain unmerged. One artifact handler preserves seven log
+workers; 64 KiB chunks retry pre-write contention with jitter until the capture
+deadline. Incomplete uploads expire after five minutes of inactivity, and shared
+file leases keep active downloads charged. Each reaper candidate is isolated.
+First-chunk metadata is committed before disk I/O to keep lifecycle row locks
+out of the storage path. Superseded Flyway sequence: #297 at V8, #299 at V9–V10,
+then #300 at a renumbered V11. The latest local review fix below replaces this sequencing dependency.
+
+Review validation: isolated Control Plane `mvnw.cmd --batch-mode verify` passed
+with 667 tests, zero failures/errors, and 3 opt-in skips. Runner `go test ./...`,
+`go vet ./...`, and the opt-in real-Docker artifact capture test passed.
+The initial database/Docker checks failed while Docker Desktop was stopped;
+Docker Desktop was started and those checks passed on rerun. `git diff --check`
+passed. No publishing actions were performed.
+
+
+PR #299 follow-up keeps Docker capture on a real artifact directory, protects
+stored output with owner-only permissions, and syncs the archive directory
+before publication. Combined admission reads and bounded durable quota
+reservations reduce database round trips without weakening crash accounting.
+Retry jitter uses the standard cryptographic random source. This is unmerged
+and requires hosted verification and review.
+
+PR #299 review follow-up drains Docker output within the capture budget before
+waiting for process exit, validates artifact enablement and mTLS settings before
+Runner registration, and skips POSIX artifact integration tests on Windows. The
+download route validates IDs only after HTTPS and token checks. The proposed
+Flyway merge order above still requires maintainer agreement.
+
+The next #299 follow-up persists archive deletions before releasing quota,
+returns retryable pre-write contention across replicas, and synchronizes the
+Linux slow-sink regression with actual subprocess exit. The earlier migration-order proposal is superseded by the next follow-up.
+
+PR #299 latest review fixes (local, unmerged): artifact migrations now take V8
+and V9, the next free main versions, without depending on #297. Uploads borrow
+one connection and hold a session advisory lock across durable reservation and
+publication; reaper lock waits are bounded. Download leases expire after five
+minutes total or 30 seconds idle, independently of servlet progress. Other open
+migration PRs must rebase above V9 if this PR merges first.
+Local verification: Linux container `sh ./mvnw --batch-mode verify` passed 693
+tests (zero failures/errors, four skips), including all 22 artifact integration
+tests. Isolated Windows `mvnw.cmd --batch-mode verify` passed 693 tests (zero
+failures/errors, 29 OS/opt-in skips). Both platforms exercised idle and total
+lease expiry. Runner `go test ./...` and `go vet ./...` passed. The initial
+working-tree `mvnw.cmd -f control-plane/pom.xml --batch-mode -DskipTests test`
+attempt failed with disappearing generated classes due to editor interference;
+isolated verification avoids that shared target directory. `git diff --check`
+passed. Required hosted checks and approvals remain pending; nothing was pushed.
+
+PR #299 latest download review fix (local, unmerged): the store now returns
+committed archive length with its leased stream, and HTTPS downloads declare
+that length in Content-Length. Clients can detect a short response caused by
+lease expiry or a transport failure. The download integration test asserts the
+header matches the stored archive bytes. Isolated Linux Control Plane
+`sh ./mvnw --batch-mode verify` passed 693 tests (zero failures/errors, 4
+OS/opt-in skips), including all 22 artifact integration tests.
+`git diff --check` passed. This change remains unmerged; required hosted checks
+and human review remain pending. Nothing was staged, committed, or pushed.
+
+Latest PR #299 fixes (local, unmerged): merge current main, reserve V9/V10 after check-run V8, use per-Job disk locks and short aggregate quota transactions, and map pre-handler artifact call-limit refusals to retryable ABORTED. Isolated Linux `sh ./mvnw --batch-mode verify` passed 719 tests (zero failures/errors, 4 skips), including all 23 artifact integration and eight call-limit tests. Runner `go test ./...` and `go vet ./...` passed; `git diff --check` passed. The upstream merge remains uncommitted; required hosted checks, approvals, and human publishing remain pending.
