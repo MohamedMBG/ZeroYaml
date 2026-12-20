@@ -109,9 +109,13 @@ func run() error {
 	// shutdown is requested, so the process terminates within ShutdownTimeout of
 	// the signal rather than within the RPC drain plus an unbounded wait on
 	// container cleanup and status reporting.
+	executionSandbox := sandbox.New(dockerBinary, logger, logSink, cfg.ShutdownTimeout)
+	if cfg.JobArtifactsEnabled {
+		executionSandbox.WithArtifacts(dockerBinary, logReporter, cfg.StatusReportTimeout)
+	}
 	dispatcher := jobexecution.NewDispatcher(
 		ctx,
-		sandbox.New(dockerBinary, logger, logSink, cfg.ShutdownTimeout),
+		executionSandbox,
 		jobstatus.NewReporter(cfg.ControlPlaneAddress, identity, cfg.StatusReportTimeout, logger),
 		sandbox.Settings{
 			Image:           cfg.JobImage,
