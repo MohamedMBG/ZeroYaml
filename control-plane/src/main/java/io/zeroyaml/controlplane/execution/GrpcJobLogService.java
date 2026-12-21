@@ -10,7 +10,17 @@ import io.zeroyaml.contracts.runner.v1.AppendJobLogResponse;
 import io.zeroyaml.contracts.runner.v1.JobLogServiceGrpc;
 import io.zeroyaml.controlplane.domain.job.JobId;
 
-/** Bounded log ingress registered only on the authenticated TLS listener. */
+/**
+ * Bounded log ingress registered only on the authenticated TLS listener. A
+ * call is acknowledged only after its record is committed, so an
+ * acknowledged record survives a Runner disconnect or Control Plane restart.
+ *
+ * <p>Records are refused unless the Runner declares that it masked credentials
+ * before splitting the output. {@link JobLogRedaction} checks records one by
+ * one, so a private key or token that an older Runner split across records
+ * would otherwise be stored in clear text. Such a Runner delivers no logs
+ * until it is upgraded; its Jobs are unaffected.</p>
+ */
 class GrpcJobLogService extends JobLogServiceGrpc.JobLogServiceImplBase {
 	private static final Logger log = LoggerFactory.getLogger(GrpcJobLogService.class);
 	private final JobLogRecorder recorder;
@@ -32,14 +42,19 @@ class GrpcJobLogService extends JobLogServiceGrpc.JobLogServiceImplBase {
 				observer.onError(Status.PERMISSION_DENIED.withDescription("Runner certificate identity mismatch").asRuntimeException());
 				return;
 			}
+			if (!request.getCredentialsMasked()) {
+				log.warn("Refused Job log record from a Runner that does not mask credentials; upgrade it: runnerId={} jobId={}",
+						principal, jobId);
+				observer.onError(Status.FAILED_PRECONDITION.withDescription("Runner does not mask credentials in Job output")
+						.asRuntimeException());
+				return;
+			}
 			if (!recorder.append(record)) {
 				observer.onError(Status.NOT_FOUND.withDescription("Job is unknown").asRuntimeException());
 				return;
 			}
 			observer.onNext(AppendJobLogResponse.getDefaultInstance());
 			observer.onCompleted();
-		} catch (JobLogCapacityException exception) {
-			observer.onError(Status.RESOURCE_EXHAUSTED.withDescription("Active Job log retention is full").asRuntimeException());
 		} catch (IllegalArgumentException exception) {
 			observer.onError(Status.INVALID_ARGUMENT.withDescription("Invalid job log record").asRuntimeException());
 		} catch (JobLogAttributionException | JobLogSequenceException exception) {

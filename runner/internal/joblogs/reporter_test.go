@@ -66,6 +66,9 @@ func TestReporterSendsChunkIdentityAndLifecycleOverTransport(t *testing.T) {
 	if first.GetJobId() != "job" || first.GetRunnerId() != "runner" || first.GetInstanceId() != "instance" || first.GetProtocolVersion() != "runner.v1" || first.GetStream() != runnerv1.JobLogStream_JOB_LOG_STREAM_STDERR || !bytes.Equal(first.GetContent(), []byte{0xff, '\n'}) || !first.GetObservedAt().AsTime().Equal(now) {
 		t.Fatalf("request = %v", first)
 	}
+	if !first.GetCredentialsMasked() || !last.GetCredentialsMasked() {
+		t.Fatal("records are not declared masked, so the Control Plane would refuse them")
+	}
 	if !last.GetEndOfOutput() || !last.GetTruncated() || !last.GetIncomplete() || last.GetSequence() != 2 {
 		t.Fatalf("final request = %v", last)
 	}

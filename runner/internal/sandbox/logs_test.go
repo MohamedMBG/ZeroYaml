@@ -18,6 +18,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// outputLines returns size bytes of 64-byte lines. Output without line endings
+// would be held back and then omitted instead of delivered.
+func outputLines(size int) []byte {
+	return bytes.Repeat([]byte(strings.Repeat("x", 63)+"\n"), size/64)
+}
+
 type logSink struct {
 	records  []joblogs.Record
 	failData bool
@@ -64,6 +70,34 @@ func TestRunCapturesBothStreamsForSucceededAndFailedCommands(t *testing.T) {
 	}
 }
 
+func TestRunMasksRepositoryCredentialsBeforeOutputLeavesTheRunner(t *testing.T) {
+	docker := newFakeDocker()
+	sink := &logSink{}
+	s := newTestSandbox(docker)
+	s.logs = sink
+	s.stream = func(_ context.Context, stdout, stderr io.Writer, _ string) error {
+		// The credential is written in pieces and once without any recognizable context.
+		stdout.Write([]byte("remote: https://ci:hunter2-se"))
+		stdout.Write([]byte("cret@example.com/repo.git\n"))
+		stderr.Write([]byte("debug: hunter2-secret"))
+		return nil
+	}
+	spec := testSpec()
+	spec.Source.RemoteURL = "https://ci:hunter2-secret@example.com/repo.git"
+	if result := s.Run(context.Background(), spec); result.Outcome != OutcomeSucceeded {
+		t.Fatalf("result: %+v", result)
+	}
+	if len(sink.records) != 3 {
+		t.Fatalf("records = %+v", sink.records)
+	}
+	if got := string(sink.records[0].Content); got != "remote: https://***@example.com/repo.git\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	if got := string(sink.records[1].Content); got != "debug: ***" {
+		t.Fatalf("stderr = %q", got)
+	}
+}
+
 func TestRunOutputFailureKeepsCommandOutcomeAndMarksIncomplete(t *testing.T) {
 	docker := newFakeDocker()
 	sink := &logSink{}
@@ -80,13 +114,35 @@ func TestRunOutputFailureKeepsCommandOutcomeAndMarksIncomplete(t *testing.T) {
 	docker.assertCleanedUp(t, "checkout-id", "job-id")
 }
 
+func TestRunOutputFailureDropsTheLineItCut(t *testing.T) {
+	docker := newFakeDocker()
+	sink := &logSink{}
+	s := newTestSandbox(docker)
+	s.logs = sink
+	s.stream = func(_ context.Context, stdout, stderr io.Writer, _ string) error {
+		stdout.Write([]byte("complete\nAuthorization"))
+		return errors.New("stream connection lost")
+	}
+	s.Run(context.Background(), testSpec())
+	var delivered []byte
+	for _, record := range sink.records {
+		delivered = append(delivered, record.Content...)
+	}
+	if string(delivered) != "complete\n" {
+		t.Fatalf("delivered %q", delivered)
+	}
+	if final := sink.records[len(sink.records)-1]; !final.EndOfOutput || !final.Incomplete || !final.Truncated {
+		t.Fatalf("final marker = %+v", final)
+	}
+}
+
 func TestRunStalledLogDeliveryDoesNotConsumeJobDeadline(t *testing.T) {
 	docker := newFakeDocker()
 	sink := &logSink{failData: true}
 	s := newTestSandbox(docker)
 	s.logs = sink
 	s.stream = func(_ context.Context, stdout, stderr io.Writer, _ string) error {
-		_, err := stdout.Write(make([]byte, joblogs.MaxOutputBytes))
+		_, err := stdout.Write(outputLines(joblogs.MaxOutputBytes))
 		return err
 	}
 	result := s.Run(context.Background(), testSpec())
@@ -145,7 +201,8 @@ func TestRunCancellationDuringCaptureCleansResourcesAndMarksIncomplete(t *testin
 	s := newTestSandbox(docker)
 	s.logs = sink
 	s.stream = func(streamCtx context.Context, stdout, stderr io.Writer, _ string) error {
-		stderr.Write([]byte("failure diagnostics before cancellation"))
+		// The complete line is kept; the line cut by the cancellation is not.
+		stderr.Write([]byte("failure diagnostics before cancellation\ncut "))
 		cancel()
 		<-streamCtx.Done()
 		return streamCtx.Err()
@@ -156,11 +213,11 @@ func TestRunCancellationDuringCaptureCleansResourcesAndMarksIncomplete(t *testin
 	if result.Outcome != OutcomeCancelled {
 		t.Fatalf("outcome = %s", result.Outcome)
 	}
-	if len(sink.records) < 2 || sink.records[0].Stream != joblogs.Stderr || string(sink.records[0].Content) != "failure diagnostics before cancellation" {
+	if len(sink.records) != 2 || sink.records[0].Stream != joblogs.Stderr || string(sink.records[0].Content) != "failure diagnostics before cancellation\n" {
 		t.Fatalf("stderr before cancellation was lost: %+v", sink.records)
 	}
-	if !sink.records[len(sink.records)-1].Incomplete {
-		t.Fatal("cancellation not marked")
+	if final := sink.records[1]; !final.Incomplete || !final.Truncated {
+		t.Fatalf("final marker = %+v", final)
 	}
 	docker.assertCleanedUp(t, "checkout-id", "job-id")
 }
@@ -377,7 +434,7 @@ func TestRunBoundsLogDrainAfterCommandExit(t *testing.T) {
 	s.logDrainTimeout = 50 * time.Millisecond
 	s.stream = func(ctx context.Context, stdout, _ io.Writer, _ string) error {
 		for ctx.Err() == nil {
-			stdout.Write(make([]byte, joblogs.MaxChunkBytes))
+			stdout.Write(outputLines(joblogs.MaxChunkBytes))
 		}
 		return ctx.Err()
 	}

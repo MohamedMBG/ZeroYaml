@@ -114,6 +114,9 @@ func (r *Reporter) send(ctx context.Context, record Record) error {
 		ProtocolVersion: r.identity.ProtocolVersion, JobId: record.JobID, RunnerId: r.identity.RunnerID, InstanceId: r.identity.InstanceID,
 		Sequence: record.Sequence, ObservedAt: timestamppb.New(record.ObservedAt), Stream: runnerv1.JobLogStream(record.Stream), Content: record.Content,
 		EndOfOutput: record.EndOfOutput, Truncated: record.Truncated, Incomplete: record.Incomplete,
+		// The sandbox captures command output only through a SecretFilter. The
+		// Control Plane refuses records without this flag.
+		CredentialsMasked: true,
 	})
 	return err
 }

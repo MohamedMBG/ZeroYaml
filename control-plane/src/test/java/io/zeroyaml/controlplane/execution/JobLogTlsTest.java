@@ -70,7 +70,7 @@ class JobLogTlsTest {
 				new JobLogRecorder(jobs, logs));
 		server.start();
 		try {
-			var request = AppendJobLogRequest.newBuilder().setProtocolVersion("runner.v1")
+			var request = AppendJobLogRequest.newBuilder().setProtocolVersion("runner.v1").setCredentialsMasked(true)
 					.setJobId(job.id().value().toString()).setRunnerId("runner-1").setInstanceId("instance-1")
 					.setSequence(1).setObservedAt(Timestamp.newBuilder().setSeconds(created.getEpochSecond() - 60))
 					.setStream(JobLogStream.JOB_LOG_STREAM_STDOUT).setContent(ByteString.copyFromUtf8("output")).build();
@@ -80,7 +80,7 @@ class JobLogTlsTest {
 			assertRpc(Status.Code.UNAVAILABLE, channel(server.port(), serverIdentity, true), request);
 			assertRpc(Status.Code.UNAUTHENTICATED, channel(server.port(), anonymousIdentity, true), request);
 			assertRpc(Status.Code.PERMISSION_DENIED, channel(server.port(), otherIdentity, true), request);
-			assertTrue(logs.snapshot(job.id()).isEmpty());
+			assertTrue(logs.records(job.id()).isEmpty());
 			var channel = channel(server.port(), runnerIdentity, true);
 			try {
 				var client = JobLogServiceGrpc.newBlockingStub(channel).withDeadlineAfter(5, TimeUnit.SECONDS);
@@ -89,7 +89,7 @@ class JobLogTlsTest {
 						() -> client.appendJobLog(request.toBuilder().setSequence(2).setInstanceId("forged").build()));
 				assertEquals(Status.Code.FAILED_PRECONDITION, wrongInstance.getStatus().getCode());
 				client.appendJobLog(request.toBuilder().setSequence(2).clearContent().clearStream().setEndOfOutput(true).build());
-				assertEquals(2, logs.snapshot(job.id()).size());
+				assertEquals(2, logs.records(job.id()).size());
 			} finally {
 				channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
 			}
