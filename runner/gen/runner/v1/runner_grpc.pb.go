@@ -556,9 +556,10 @@ const (
 //
 // JobLogService is implemented by the Control Plane. Each call acknowledges
 // one bounded chunk; it never changes Job state. Delivery is best effort with
-// no retries. Existing peers remain compatible; older Control Planes have no
-// dedicated log listener, so delivery fails with UNAVAILABLE while execution
-// status remains usable.
+// no retries. Older Control Planes have no dedicated log listener, so delivery
+// fails with UNAVAILABLE. Records without credentials_masked, such as those of
+// older Runners, are refused with FAILED_PRECONDITION. Execution status remains
+// usable in both cases.
 type JobLogServiceClient interface {
 	AppendJobLog(ctx context.Context, in *AppendJobLogRequest, opts ...grpc.CallOption) (*AppendJobLogResponse, error)
 }
@@ -587,9 +588,10 @@ func (c *jobLogServiceClient) AppendJobLog(ctx context.Context, in *AppendJobLog
 //
 // JobLogService is implemented by the Control Plane. Each call acknowledges
 // one bounded chunk; it never changes Job state. Delivery is best effort with
-// no retries. Existing peers remain compatible; older Control Planes have no
-// dedicated log listener, so delivery fails with UNAVAILABLE while execution
-// status remains usable.
+// no retries. Older Control Planes have no dedicated log listener, so delivery
+// fails with UNAVAILABLE. Records without credentials_masked, such as those of
+// older Runners, are refused with FAILED_PRECONDITION. Execution status remains
+// usable in both cases.
 type JobLogServiceServer interface {
 	AppendJobLog(context.Context, *AppendJobLogRequest) (*AppendJobLogResponse, error)
 	mustEmbedUnimplementedJobLogServiceServer()

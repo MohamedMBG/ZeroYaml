@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -19,6 +20,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -62,7 +65,7 @@ class JobLogReadControllerTest {
 	private JobLogStore logs;
 
 	@Test
-	void returnsRetainedChunksInSequenceOrderWithFinalFlags() throws Exception {
+	void returnsStoredChunksInSequenceOrderWithFinalFlags() throws Exception {
 		var job = JobId.newId();
 		byte[] raw = { 'a', (byte) 0xff, '\n' };
 		logs.append(chunk(job, 1, JobLogRecord.Stream.STDOUT, raw));
@@ -72,6 +75,7 @@ class JobLogReadControllerTest {
 				.andExpect(status().isOk())
 				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
 				.andExpect(jsonPath("$.jobId").value(job.value().toString()))
+				.andExpect(jsonPath("$.runId").isEmpty())
 				.andExpect(jsonPath("$.endOfOutput").value(true))
 				.andExpect(jsonPath("$.truncated").value(true))
 				.andExpect(jsonPath("$.incomplete").value(false))
@@ -109,6 +113,20 @@ class JobLogReadControllerTest {
 					.andExpect(status().isUnauthorized())
 					.andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"));
 		}
+	}
+
+	@Test
+	void identifiesTheRunOfTheJobThatProducedTheOutput() {
+		var job = JobId.newId();
+		var store = mock(JobLogStore.class);
+		when(store.find(job)).thenReturn(Optional.of(new JobLogStore.JobLog(job, 42L,
+				List.of(chunk(job, 1, JobLogRecord.Stream.STDOUT, new byte[] { 'x' })))));
+		var reader = new JobLogReadController(store, new JobLogReadProperties(TOKEN), secureServer());
+		var response = reader.read(job.value().toString(), "Bearer " + TOKEN, secureRequest());
+		assertEquals(HttpStatus.OK, response.getStatusCode());
+		assertEquals(job.value().toString(), response.getBody().jobId());
+		assertEquals(42L, response.getBody().runId());
+		assertEquals(1, response.getBody().records().size());
 	}
 
 	@Test

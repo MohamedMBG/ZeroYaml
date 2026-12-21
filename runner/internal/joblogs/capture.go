@@ -17,19 +17,24 @@ const (
 	MaxChunks      = 256
 )
 
-// ErrOutputLimit is returned by a capture writer once the byte or chunk budget
-// has discarded some of the written bytes. The bytes count as written, and the
+// MaxRawBytes bounds the command output that is read and masked per Job, shared
+// by both streams. It is separate from MaxOutputBytes, which bounds what is
+// delivered: masking can shrink output, or grow it when a known credential is
+// shorter than the mask.
+const MaxRawBytes = 1 << 20
+
+// ErrOutputLimit is returned by a capture writer once the raw, byte, or chunk
+// budget has discarded some of the written bytes. The bytes count as written, and the
 // output is marked truncated. Every later write to that stream is discarded as
 // well, so a follower may stop reading instead of draining output that can no
 // longer be retained.
 var ErrOutputLimit = errors.New("job output capture budget exhausted")
 
 // maxPendingAge bounds how long pending output waits for a full chunk once more
-// output arrives. Aged output is sent on the next write to either stream; no
-// timer flushes it, so a Job silent for longer than the Control Plane's
-// five-minute retention idle limit may still lose its retained prefix under
-// capacity pressure. The age is high enough to protect the chunk budget: 256
-// chunks still cover more than two hours of slow output on both streams.
+// output arrives, so slow output still reaches durable storage while the Job
+// runs. Aged output is sent on the next write to either stream; no timer
+// flushes it. The age is high enough to protect the chunk budget: 256 chunks
+// still cover more than two hours of slow output on both streams.
 const maxPendingAge = time.Minute
 
 // maxConsecutiveFailures pauses data delivery once the ingress has failed this
@@ -45,8 +50,8 @@ const maxConsecutiveFailures = 2
 // after the cooldown is a probe whose success resumes delivery and whose
 // failure pauses it again. A stalled ingress therefore costs at most one call
 // bounded by ZEROYAML_RUNNER_STATUS_REPORT_TIMEOUT (5 seconds by default) per
-// 30 seconds, while transient refusals such as RESOURCE_EXHAUSTED during a
-// retention burst, or a short network interruption, lose only the output
+// 30 seconds, while transient refusals such as RESOURCE_EXHAUSTED from the
+// ingress call limit, or a short network interruption, lose only the output
 // observed during one cooldown.
 const deliveryCooldown = 30 * time.Second
 
@@ -100,8 +105,10 @@ type Capture struct {
 	jobID               string
 	now                 func() time.Time
 	sequence            uint64
+	rawBytes            int
 	bytes               int
 	chunks              int
+	limited             bool
 	pending             [2]pendingChunk
 	consecutiveFailures int
 	retryAfter          time.Time
@@ -111,12 +118,14 @@ type Capture struct {
 }
 
 // pendingChunk is the not yet sent output of one stream. observedAt is the
-// observation time of its first byte. sealed marks a chunk that later output of
-// its stream was dropped after, so it must be sent before that stream's next
-// bytes start a new chunk.
+// observation time of its first byte, which a SecretFilter may have held for a
+// while; since is when the chunk started waiting here, which decides its age.
+// sealed marks a chunk that later output of its stream was dropped after, so it
+// must be sent before that stream's next bytes start a new chunk.
 type pendingChunk struct {
 	content    []byte
 	observedAt time.Time
+	since      time.Time
 	sealed     bool
 }
 
@@ -131,16 +140,40 @@ func NewCapture(ctx context.Context, jobID string, sink Sink) *Capture {
 // Writer returns a pipe writer safe to use concurrently with the other stream.
 // Output that cannot be retained is discarded but still reported as written;
 // once the budget discards bytes, Write also returns ErrOutputLimit.
-func (c *Capture) Writer(stream Stream) io.Writer {
-	return streamWriter{capture: c, stream: stream}
+func (c *Capture) Writer(stream Stream) StreamWriter {
+	return StreamWriter{capture: c, stream: stream}
 }
 
-type streamWriter struct {
+// StreamWriter adds one stream's output to its Capture. It does not mask
+// anything; command output must pass through a SecretFilter first.
+type StreamWriter struct {
 	capture *Capture
 	stream  Stream
 }
 
-func (w streamWriter) Write(p []byte) (int, error) {
+var _ io.Writer = StreamWriter{}
+
+func (w StreamWriter) Write(p []byte) (int, error) {
+	return w.writeAt(p, w.capture.now().UTC())
+}
+
+// admitRaw charges n bytes of unmasked output to the Job's raw budget. It
+// returns how many of them may be processed and their observation time.
+func (w StreamWriter) admitRaw(n int) (int, time.Time) {
+	c := w.capture
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	admitted := min(n, MaxRawBytes-c.rawBytes)
+	c.rawBytes += admitted
+	if admitted < n {
+		c.truncated = true
+		c.limited = true
+	}
+	return admitted, c.now().UTC()
+}
+
+// writeAt is Write for output that was first observed at observedAt.
+func (w StreamWriter) writeAt(p []byte, observedAt time.Time) (int, error) {
 	c := w.capture
 	n := len(p)
 	// Serialize delivery without holding the state lock over network I/O.
@@ -178,13 +211,12 @@ func (w streamWriter) Write(p []byte) (int, error) {
 		// streams can never exceed the chunk budget once they are sent.
 		if c.bytes == MaxOutputBytes || (len(pending.content) == 0 && c.chunks == MaxChunks) {
 			c.truncated = true
+			c.limited = true
 			c.mu.Unlock()
 			return n, ErrOutputLimit
 		}
 		if len(pending.content) == 0 {
-			c.chunks++
-			pending.content = make([]byte, 0, MaxChunkBytes)
-			pending.observedAt = c.now().UTC()
+			c.startChunk(pending, observedAt)
 		}
 		size := min(len(p), MaxChunkBytes-len(pending.content), MaxOutputBytes-c.bytes)
 		c.bytes += size
@@ -196,6 +228,63 @@ func (w streamWriter) Write(p []byte) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// startChunk begins a stream's pending chunk and counts it. It requires mu and
+// the delivery token.
+func (c *Capture) startChunk(pending *pendingChunk, observedAt time.Time) {
+	c.chunks++
+	pending.content = make([]byte, 0, MaxChunkBytes)
+	pending.observedAt = observedAt
+	pending.since = c.now()
+}
+
+// writeHeld accepts the partial line a SecretFilter held back, masked, after
+// its stream has ended. Once a budget has stopped the follower, the line may be
+// cut inside a credential that masking could not recognize, so it is dropped.
+//
+// Otherwise it behaves like writeAt while delivery runs. After StopDelivery or
+// cancellation, writeAt drains new output, but these bytes were observed before
+// the stop, like the bytes already pending, so they join the stream's pending
+// chunk, which Close sends under its own context. Bytes that do not fit the
+// pending chunk or the budget are dropped and the output marked truncated.
+// It must not run concurrently with a Write or Close of the same capture.
+//
+// StopDelivery may still run between the context check and writeAt. writeAt
+// then drains the held bytes instead of retaining them. The loss is not silent:
+// the final marker reports the output as incomplete and truncated.
+func (w StreamWriter) writeHeld(p []byte, observedAt time.Time) (int, error) {
+	c := w.capture
+	c.mu.Lock()
+	limited := c.limited
+	c.mu.Unlock()
+	if limited {
+		// The budget that ran out has already marked the output truncated.
+		return len(p), ErrOutputLimit
+	}
+	if c.ctx.Err() == nil {
+		return w.writeAt(p, observedAt)
+	}
+	// In-flight sends end promptly once delivery stops, so the token returns.
+	<-c.delivery
+	defer func() { c.delivery <- struct{}{} }()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pending := &c.pending[w.stream-1]
+	room := min(MaxChunkBytes-len(pending.content), MaxOutputBytes-c.bytes)
+	if c.closed || pending.sealed || (len(pending.content) == 0 && c.chunks == MaxChunks) {
+		room = 0
+	}
+	if room > 0 && len(pending.content) == 0 {
+		c.startChunk(pending, observedAt)
+	}
+	size := min(len(p), room)
+	pending.content = append(pending.content, p[:size]...)
+	c.bytes += size
+	if size < len(p) {
+		c.truncated = true
+	}
+	return len(p), nil
 }
 
 // drainStopped accepts n bytes written after delivery stopped without retaining
@@ -213,7 +302,7 @@ func (c *Capture) drainStopped(n int) (int, error) {
 func (c *Capture) flushAged(ctx context.Context) {
 	streams, count := c.pendingByAge()
 	for _, stream := range streams[:count] {
-		if c.now().Sub(c.pending[stream-1].observedAt) >= maxPendingAge {
+		if c.now().Sub(c.pending[stream-1].since) >= maxPendingAge {
 			c.flush(ctx, stream)
 		}
 	}
@@ -287,6 +376,13 @@ func (c *Capture) flush(ctx context.Context, stream Stream) {
 // coolingDown reports whether data delivery is paused. It requires mu.
 func (c *Capture) coolingDown() bool {
 	return c.consecutiveFailures >= maxConsecutiveFailures && c.now().Before(c.retryAfter)
+}
+
+// markTruncated records that some output was omitted before capture.
+func (c *Capture) markTruncated() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.truncated = true
 }
 
 // MarkIncomplete records a failure in the output source without changing the

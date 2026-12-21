@@ -18,7 +18,7 @@ import io.grpc.Status;
  * Caps concurrent calls on one gRPC listener. A call over the limit is answered
  * with {@code RESOURCE_EXHAUSTED} at once instead of waiting for a worker, so a
  * burst never accumulates threads or queued work behind a slow dependency such
- * as the Job store or the log retention lock. Neither Runner client retries a
+ * as the Job store or the Job log store. Neither Runner client retries a
  * refused call: a lost log chunk is reported in its final marker, and a lost
  * status report is recovered by reconciliation.
  *

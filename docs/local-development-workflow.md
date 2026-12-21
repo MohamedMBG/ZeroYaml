@@ -1169,7 +1169,7 @@ wired but off in this workflow. The Runner delivers a Job's stdout and stderr
 only over a dedicated mTLS listener, which needs a server certificate, a
 client certificate, and a CA on both sides; without them the Runner logs `job
 log delivery disabled` at startup and drops the captured output. Reading
-retained logs through `GET /api/v1/jobs/{jobId}/logs` additionally needs a
+stored logs through `GET /api/v1/jobs/{jobId}/logs` additionally needs a
 bearer token of at least 32 characters and native HTTPS on the Control Plane.
 The settings and the trust model are in
 [`runner-job-logs.md`](./architecture/runner-job-logs.md).
@@ -1178,8 +1178,10 @@ Logs are therefore verified by the automated test rather than by hand.
 `FirstPipelineEndToEndTest` generates throwaway certificates, enables the
 listener on both sides, and asserts for every Job a final log marker that is
 neither truncated nor incomplete, plus the `fixture---batch-mode -DskipTests
-package` and `fixture---batch-mode test` lines on stdout. Retained logs live in
-Control Plane memory only and are lost on restart.
+package` and `fixture---batch-mode test` lines on stdout. Delivered logs are
+stored in the local PostgreSQL database (tables `job_log` and
+`job_log_record`) with recognized credentials masked, so they survive a Control
+Plane restart.
 
 ### Job lifecycle events
 

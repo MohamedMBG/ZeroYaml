@@ -8,7 +8,8 @@ import io.zeroyaml.controlplane.domain.job.RunnerAssignment;
 
 /**
  * Immutable observation of command bytes or a final output marker. Bytes may
- * contain sensitive user output and must never enter operational logging.
+ * contain sensitive user output and must never enter operational logging;
+ * {@link JobLogRedaction} masks recognized secrets before a record is stored.
  * Sequence orders records across both pipes at chunk granularity; observedAt is
  * the Runner time of a chunk's first byte.
  * Records are not value-comparable: generated equality compares byte array identities.
@@ -51,6 +52,16 @@ record JobLogRecord(JobId jobId, RunnerAssignment reportedBy, long sequence,
 	public byte[] content() { return content.clone(); }
 
 	int contentSize() { return content.length; }
+
+	/** Returns this final marker flagged incomplete, keeping every other field. */
+	JobLogRecord markedIncomplete() {
+		return new JobLogRecord(jobId, reportedBy, sequence, observedAt, stream, content, endOfOutput, truncated, true);
+	}
+
+	/** Returns this record with replacement content, validated like any other record. */
+	JobLogRecord withContent(byte[] replacement) {
+		return new JobLogRecord(jobId, reportedBy, sequence, observedAt, stream, replacement, endOfOutput, truncated, incomplete);
+	}
 
 	@Override
 	public String toString() {

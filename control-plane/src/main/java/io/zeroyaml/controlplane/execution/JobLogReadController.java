@@ -30,7 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 import io.zeroyaml.controlplane.domain.job.JobId;
 
 /**
- * Read-only access to retained Job output for operators and tooling.
+ * Read-only access to stored Job output for operators and tooling.
  *
  * <p>Answers:</p>
  * <ul>
@@ -40,9 +40,10 @@ import io.zeroyaml.controlplane.domain.job.JobId;
  *   <li>{@code 401 Unauthorized} when the {@code Authorization: Bearer} token is
  *       missing or wrong, before the Job identity is even parsed;</li>
  *   <li>{@code 400 Bad Request} for a malformed Job identity;</li>
- *   <li>{@code 404 Not Found} for unknown, evicted, or not yet received output;</li>
- *   <li>{@code 200 OK} with the retained data chunks in sequence order. Content is
- *       raw bytes encoded as base64, so binary output and split UTF-8 survive.</li>
+ *   <li>{@code 404 Not Found} for unknown or not yet received output;</li>
+ *   <li>{@code 200 OK} with the stored data chunks in sequence order and the
+ *       Job's run. Content is the stored bytes, after secret redaction, encoded
+ *       as base64, so binary output and split UTF-8 survive.</li>
  * </ul>
  *
  * <p>Enabling the reader requires native HTTPS and explicit disabling of forwarded
@@ -116,12 +117,13 @@ class JobLogReadController {
 		} catch (IllegalArgumentException exception) {
 			return ResponseEntity.badRequest().build();
 		}
-		var records = logs.snapshot(id);
-		if (records.isEmpty()) {
+		var stored = logs.find(id);
+		if (stored.isEmpty()) {
 			return ResponseEntity.notFound().build();
 		}
-		log.info("Served Job log for jobId={} ({} records)", id, records.size());
-		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(JobLogView.of(id, records));
+		log.info("Served Job log for jobId={} runId={} ({} records)", id, stored.get().pipelineRunId(),
+				stored.get().records().size());
+		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(JobLogView.of(stored.get()));
 	}
 
 	/**
@@ -157,19 +159,24 @@ class JobLogReadController {
 	}
 
 	/**
-	 * Retained output of one Job. {@code endOfOutput} is false while the Job is
-	 * running or when its final marker was lost; {@code truncated} and
-	 * {@code incomplete} then stay {@code null} because completeness is unknown.
+	 * Stored output of one Job. {@code runId} is the pipeline run the Job
+	 * belongs to, or {@code null} for a Job outside a run. {@code endOfOutput} is
+	 * false while the Job is running or when its final marker was lost;
+	 * {@code truncated} and {@code incomplete} then stay {@code null} because
+	 * completeness is unknown.
 	 */
-	record JobLogView(String jobId, boolean endOfOutput, Boolean truncated, Boolean incomplete, List<Chunk> records) {
-		static JobLogView of(JobId jobId, List<JobLogRecord> records) {
+	record JobLogView(String jobId, Long runId, boolean endOfOutput, Boolean truncated, Boolean incomplete,
+			List<Chunk> records) {
+		static JobLogView of(JobLogStore.JobLog stored) {
+			var records = stored.records();
 			var last = records.getLast();
+			var jobId = stored.jobId().value().toString();
 			var chunks = records.stream().filter(record -> !record.endOfOutput())
 					.map(record -> new Chunk(record.sequence(), record.stream().name(), record.observedAt(), record.content()))
 					.toList();
 			return last.endOfOutput()
-					? new JobLogView(jobId.value().toString(), true, last.truncated(), last.incomplete(), chunks)
-					: new JobLogView(jobId.value().toString(), false, null, null, chunks);
+					? new JobLogView(jobId, stored.pipelineRunId(), true, last.truncated(), last.incomplete(), chunks)
+					: new JobLogView(jobId, stored.pipelineRunId(), false, null, null, chunks);
 		}
 	}
 

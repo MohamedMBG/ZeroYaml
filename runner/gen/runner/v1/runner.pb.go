@@ -1878,9 +1878,15 @@ type AppendJobLogRequest struct {
 	// Capture or delivery failed, or execution was interrupted. The receiver
 	// marks a final record incomplete after any sequence gap, even when the
 	// sender clears this flag. Missing final records leave completeness unknown.
-	Incomplete    bool `protobuf:"varint,11,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Incomplete bool `protobuf:"varint,11,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
+	// The sender masked recognized credentials in each stream before splitting it
+	// into records. The receiver checks records one by one and cannot recognize a
+	// credential that spans two of them, so it refuses every record without this
+	// flag. Runners that predate the field therefore deliver no logs until they
+	// are upgraded; their execution status is unaffected.
+	CredentialsMasked bool `protobuf:"varint,12,opt,name=credentials_masked,json=credentialsMasked,proto3" json:"credentials_masked,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AppendJobLogRequest) Reset() {
@@ -1986,6 +1992,13 @@ func (x *AppendJobLogRequest) GetTruncated() bool {
 func (x *AppendJobLogRequest) GetIncomplete() bool {
 	if x != nil {
 		return x.Incomplete
+	}
+	return false
+}
+
+func (x *AppendJobLogRequest) GetCredentialsMasked() bool {
+	if x != nil {
+		return x.CredentialsMasked
 	}
 	return false
 }
@@ -2128,7 +2141,7 @@ const file_runner_v1_runner_proto_rawDesc = "" +
 	"\amessage\x18\x01 \x01(\tR\amessage\"O\n" +
 	"\fPingResponse\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12%\n" +
-	"\x0erunner_version\x18\x02 \x01(\tR\rrunnerVersion\"\xa4\x03\n" +
+	"\x0erunner_version\x18\x02 \x01(\tR\rrunnerVersion\"\xd3\x03\n" +
 	"\x13AppendJobLogRequest\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12\x15\n" +
 	"\x06job_id\x18\x02 \x01(\tR\x05jobId\x12\x1b\n" +
@@ -2145,7 +2158,8 @@ const file_runner_v1_runner_proto_rawDesc = "" +
 	" \x01(\bR\ttruncated\x12\x1e\n" +
 	"\n" +
 	"incomplete\x18\v \x01(\bR\n" +
-	"incomplete\"\x16\n" +
+	"incomplete\x12-\n" +
+	"\x12credentials_masked\x18\f \x01(\bR\x11credentialsMasked\"\x16\n" +
 	"\x14AppendJobLogResponse*m\n" +
 	"\x0fHeartbeatResult\x12 \n" +
 	"\x1cHEARTBEAT_RESULT_UNSPECIFIED\x10\x00\x12\x1a\n" +

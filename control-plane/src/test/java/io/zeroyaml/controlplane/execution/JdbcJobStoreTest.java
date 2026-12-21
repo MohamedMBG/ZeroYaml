@@ -70,6 +70,8 @@ class JdbcJobStoreTest {
 
 	@BeforeEach
 	void clearRecords() {
+		jdbc.sql("DELETE FROM job_log_record").update();
+		jdbc.sql("DELETE FROM job_log").update();
 		jdbc.sql("DELETE FROM job").update();
 		jdbc.sql("DELETE FROM pipeline_run").update();
 	}
@@ -378,7 +380,9 @@ class JdbcJobStoreTest {
 		});
 		var version = jdbc.sql("SELECT xmin::text FROM job WHERE id = :id")
 				.param("id", id.value()).query(String.class).single();
-		var logs = new InMemoryJobLogStore();
+		// The durable log store opens the log while another transaction holds the
+		// Job row FOR UPDATE, which a foreign key check from job_log would wait for.
+		var logs = new JdbcJobLogStore(jdbc, transactions);
 		var recorder = new JobLogRecorder(freshStore(), logs);
 		try (var executor = Executors.newSingleThreadExecutor()) {
 			transactions.executeWithoutResult(transaction -> {
@@ -394,7 +398,7 @@ class JdbcJobStoreTest {
 				}
 			});
 		}
-		assertEquals(1, logs.snapshot(id).size());
+		assertEquals(1, logs.find(id).orElseThrow().records().size());
 		assertEquals(version, jdbc.sql("SELECT xmin::text FROM job WHERE id = :id")
 				.param("id", id.value()).query(String.class).single());
 		assertEquals(JobStatus.RUNNING, freshStore().find(id).orElseThrow().status());
