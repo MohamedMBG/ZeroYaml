@@ -680,6 +680,12 @@ startup, so the schema is always created or upgraded before the service
 accepts traffic. Back up the database and its Flyway history before upgrading.
 See [Job persistence](./docs/architecture/job-persistence.md) for the V4–V6 migration and rollback procedures.
 
+The `migration-versions` check compares the migrations of a pull request with the
+current target branch. A new migration needs a version above the highest one there,
+and a merged migration must not be edited, renamed, or deleted. When another pull
+request merges a migration first, rebase and renumber. An earlier green result does
+not cover later merges, so rerun the check before merging.
+
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `ZEROYAML_DATABASE_URL` | `jdbc:postgresql://localhost:5432/zeroyaml` | JDBC URL of the Control Plane database |

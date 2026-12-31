@@ -94,6 +94,29 @@ jobs:
             fi
           done
 
+  migration-versions:
+    name: migration-versions
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      # The full history includes the current tip of the target branch, so a rerun
+      # also sees migrations merged after this pull request was last updated.
+      - name: Check out pull request
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the migration check
+        run: node --test .github/scripts/check-flyway-migrations.test.js
+
+      - name: Check Flyway migrations against the target branch
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/check-flyway-migrations.js "origin/$BASE_REF" "$HEAD_SHA"
+
   phase-gate:
     name: phase-gate
     if: github.event_name == 'pull_request'

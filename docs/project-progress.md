@@ -1,6 +1,6 @@
 # ZeroYAML Project Progress
 
-Last updated: 2026-12-13 (Phase 4 GitHub check runs)
+Last updated: 2026-12-31 (Flyway migration version check proposed)
 
 Current phase: 4
 
@@ -202,7 +202,8 @@ The Runner Docker execution sandbox for issue #25 is merged into `main`. A Runne
 
 ## In progress
 
-- The local implementation for #177 publishes the lifecycle of accepted GitHub branch pushes through an optional GitHub App. It keeps the check ID across redelivery and links failures to the protected run and Job log endpoints. Unexpected start failures and conflicting build files fail the check, lost check records and plan links are retried, and a GitHub rate limit pauses all publication. The migration is V8, the next free version on `main`; #297 and #299 also use V8, so whichever pull requests merge later must renumber. The change is pending review and merge. See [GitHub check runs](./architecture/github-check-runs.md).
+- A `migration-versions` CI check is proposed under the Phase 4 parent issue #174. It rejects a pull request whose Flyway migration reuses or falls below a version on `main`, or that changes a merged migration. Open pull requests #297 and #299 both add a V9, so whichever merges second must renumber.
+- Issue #177, merged through pull request #300, publishes the lifecycle of accepted GitHub branch pushes through an optional GitHub App. It keeps the check ID across redelivery and links failures to the protected run and Job log endpoints. Unexpected start failures and conflicting build files fail the check, lost check records and plan links are retried, and a GitHub rate limit pauses all publication. Its migration is V8. See [GitHub check runs](./architecture/github-check-runs.md).
 - Phase 4 issues #176 and #178 have open pull requests (#297 and #299).
 
 ## Roadmap
@@ -241,6 +242,7 @@ The Runner Docker execution sandbox for issue #25 is merged into `main`. A Runne
 - With #19 applied, the Control Plane needs a reachable PostgreSQL database at startup, because Flyway migrates before the service accepts traffic. Control Plane tests start a `postgres:16-alpine` container through Testcontainers, so `mvnw test` and `mvnw verify` need a running Docker daemon.
 - The #19 unique constraint covers `DISCONNECTED` connections, so a disconnected repository cannot be connected again yet. Reactivating or archiving the old row needs its own issue together with a reconnect flow.
 - Neither side retries a status report. A report lost in transit is recovered by the reconciliation rules rather than by resending; bounded retry with backoff remains Phase 5 work.
+- `migration-versions` gates merges only after the branch protection rule for `main` lists it. Its result is not refreshed when `main` moves, so it must be rerun before merging unless the rule also requires branches to be up to date.
 - `secret-scan` and `static-analysis` are new check names. They gate merges only after the branch protection rule for `main` lists them, which follows their first successful run.
 - `.coderabbit.yaml` takes effect only once the CodeRabbit GitHub App is installed on the repository.
 - The Semgrep run excludes `go.grpc.security.grpc-server-insecure-connection` while the Runner gRPC server is deliberately plaintext. That exclusion is removed with Phase 6 transport security (issues #231-#242).
